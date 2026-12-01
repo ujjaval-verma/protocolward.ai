@@ -3,7 +3,10 @@
 package obs_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"log/slog"
 	"strings"
 	"testing"
@@ -12,7 +15,7 @@ import (
 )
 
 func TestNewLogger_InfoLevel(t *testing.T) {
-	logger := obs.NewLogger("info")
+	logger := obs.NewLogger("info", io.Discard)
 	if logger == nil {
 		t.Fatal("expected non-nil logger")
 	}
@@ -25,14 +28,14 @@ func TestNewLogger_InfoLevel(t *testing.T) {
 }
 
 func TestNewLogger_DebugLevel(t *testing.T) {
-	logger := obs.NewLogger("debug")
+	logger := obs.NewLogger("debug", io.Discard)
 	if !logger.Enabled(context.TODO(), slog.LevelDebug) {
 		t.Error("debug level not enabled at debug")
 	}
 }
 
 func TestNewLogger_WarnLevel(t *testing.T) {
-	logger := obs.NewLogger("warn")
+	logger := obs.NewLogger("warn", io.Discard)
 	if !logger.Enabled(context.TODO(), slog.LevelWarn) {
 		t.Error("warn level not enabled at warn")
 	}
@@ -42,7 +45,7 @@ func TestNewLogger_WarnLevel(t *testing.T) {
 }
 
 func TestNewLogger_ErrorLevel(t *testing.T) {
-	logger := obs.NewLogger("error")
+	logger := obs.NewLogger("error", io.Discard)
 	if !logger.Enabled(context.TODO(), slog.LevelError) {
 		t.Error("error level not enabled at error")
 	}
@@ -52,12 +55,30 @@ func TestNewLogger_ErrorLevel(t *testing.T) {
 }
 
 func TestNewLogger_UnknownLevelDefaultsToInfo(t *testing.T) {
-	logger := obs.NewLogger("garbage")
+	logger := obs.NewLogger("garbage", io.Discard)
 	if !logger.Enabled(context.TODO(), slog.LevelInfo) {
 		t.Error("info level not enabled on unknown level input")
 	}
 	if logger.Enabled(context.TODO(), slog.LevelDebug) {
 		t.Error("debug should not be enabled when unknown level input given")
+	}
+}
+
+func TestNewLogger_WritesJSONToGivenWriter(t *testing.T) {
+	var buf bytes.Buffer
+	logger := obs.NewLogger("info", &buf)
+	logger.Info("query", "qname", "a.example")
+	logger.Debug("hidden")
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want 1 (the debug line is below info): %q", len(lines), buf.String())
+	}
+	var rec map[string]any
+	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+		t.Fatalf("line is not JSON: %q: %v", lines[0], err)
+	}
+	if rec["msg"] != "query" || rec["qname"] != "a.example" {
+		t.Fatalf("record = %v, want msg=query qname=a.example", rec)
 	}
 }
 

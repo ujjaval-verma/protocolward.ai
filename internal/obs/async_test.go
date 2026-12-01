@@ -453,7 +453,7 @@ func TestAsyncWriter_WarnKeptWhenSameSizeInfoDropped(t *testing.T) {
 func TestAsyncWriter_LevelFieldFormatPinned(t *testing.T) {
 	prefix := regexp.MustCompile(`^\{"time":"[^"]+","level":"(DEBUG|INFO|WARN|ERROR)"`)
 	var buf bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	logger := obs.NewLogger("debug", &buf)
 	for _, lvl := range []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, slog.LevelError} {
 		buf.Reset()
 		logger.Log(context.Background(), lvl, "m", "k", "v")

@@ -592,7 +592,7 @@ func serveRun(ctx context.Context, opts serveOpts) error {
 	}
 
 	// ── Step 3: Bootstrap structured logging ─────────────────────────────────
-	slog.SetDefault(obs.NewLogger(cfg.LogLevel))
+	slog.SetDefault(obs.NewLogger(cfg.LogLevel, os.Stdout))
 
 	// ── Step 3b: Dashboard flag (format and loopback) ────────────────────────
 	// Loopback-only bind is load-bearing per invariant 4 corollary
