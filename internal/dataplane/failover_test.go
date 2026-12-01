@@ -385,3 +385,58 @@ func TestServer_BothFail_LogNamesLastTriedUpstream(t *testing.T) {
 		t.Errorf("first_error = %q; want the primary's error", e)
 	}
 }
+
+// TestServer_LogLinesCarryFoldedQname: the query line and every
+// upstream-failure line log the folded name (lower case, no trailing dot),
+// the same form the policy lines and the decision recorder carry.
+// Serial: runLoggedQuery swaps slog.Default through obs.Capture.
+func TestServer_LogLinesCarryFoldedQname(t *testing.T) {
+	failing := func(addr string) *fakeResolver {
+		return &fakeResolver{addr: addr, err: errors.New("connection refused")}
+	}
+	answering := func(addr string) *fakeResolver {
+		return &fakeResolver{addr: addr, rcode: dns.RcodeSuccess}
+	}
+	type want struct{ level, msg string }
+	cases := []struct {
+		name      string
+		resolvers []dataplane.Resolver
+		want      []want
+	}{
+		{
+			"forward_ok",
+			[]dataplane.Resolver{answering("10.0.0.1:853")},
+			[]want{{"INFO", "query"}},
+		},
+		{
+			"retry_then_ok",
+			[]dataplane.Resolver{failing("10.0.0.1:853"), answering("10.0.0.2:853")},
+			[]want{{"WARN", "upstream attempt failed; retrying on next resolver"}, {"INFO", "query"}},
+		},
+		{
+			"both_fail",
+			[]dataplane.Resolver{failing("10.0.0.1:853"), failing("10.0.0.2:853")},
+			[]want{{"ERROR", "all upstream resolvers failed"}},
+		},
+		{
+			"single_fail",
+			[]dataplane.Resolver{failing("10.0.0.1:853")},
+			[]want{{"ERROR", "all upstream resolvers failed"}},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, records := runLoggedQuery(t, c.resolvers, "Mixed.Example.COM.")
+			for _, w := range c.want {
+				if findRecord(records, w.level, w.msg) == nil {
+					t.Errorf("no %s %q record in %v", w.level, w.msg, records)
+				}
+			}
+			for _, r := range records {
+				if q, ok := r["qname"]; ok && q != "mixed.example.com" {
+					t.Errorf("%s %q: qname = %v, want mixed.example.com", r["level"], r["msg"], q)
+				}
+			}
+		})
+	}
+}
