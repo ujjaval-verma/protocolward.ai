@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -65,6 +67,31 @@ func waitEntered(t *testing.T, g *gatedWriter) {
 	case <-time.After(waitLimit):
 		t.Fatal("the output's Write was not called")
 	}
+}
+
+// letOneThrough waits for the next Write to start, then lets it finish.
+func letOneThrough(t *testing.T, g *gatedWriter) {
+	t.Helper()
+	waitEntered(t, g)
+	g.tokens <- struct{}{}
+}
+
+// failOnceWriter stores half of its first Write and returns a short-write
+// error; later writes succeed. It keeps each call's bytes.
+type failOnceWriter struct {
+	mu     sync.Mutex
+	writes [][]byte
+}
+
+func (f *failOnceWriter) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.writes) == 0 {
+		f.writes = append(f.writes, bytes.Clone(p[:len(p)/2]))
+		return len(p) / 2, io.ErrShortWrite
+	}
+	f.writes = append(f.writes, bytes.Clone(p))
+	return len(p), nil
 }
 
 // syncBuffer is a bytes.Buffer that is safe for concurrent use.
@@ -292,5 +319,196 @@ func TestAsyncWriter_DroppedDoesNotWaitOnStalledDirectWrite(t *testing.T) {
 	case <-wrote:
 	case <-time.After(waitLimit):
 		t.Fatal("the direct Write did not return after the output was released")
+	}
+}
+
+const dropReportMsg = "log: lines dropped; stdout is not keeping up"
+
+// dropReports decodes every drop report line in the output.
+func dropReports(t *testing.T, out string) []map[string]any {
+	t.Helper()
+	lines := splitLines(out)
+	reports := make([]map[string]any, 0, len(lines))
+	for _, l := range lines {
+		if !strings.Contains(l, `"msg":"log: lines dropped`) {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(l), &rec); err != nil {
+			t.Fatalf("drop report is not JSON: %q: %v", l, err)
+		}
+		reports = append(reports, rec)
+	}
+	return reports
+}
+
+func checkReport(t *testing.T, rec map[string]any, dropped, total float64) {
+	t.Helper()
+	if rec["level"] != "ERROR" || rec["msg"] != dropReportMsg {
+		t.Errorf("report level/msg = %v/%v, want ERROR/%q", rec["level"], rec["msg"], dropReportMsg)
+	}
+	if rec["dropped"] != dropped || rec["dropped_total"] != total {
+		t.Errorf("report dropped=%v dropped_total=%v, want %v and %v",
+			rec["dropped"], rec["dropped_total"], dropped, total)
+	}
+	rem, _ := rec["remediation"].(string)
+	if !strings.Contains(rem, "log_level: warn") || !strings.Contains(rem, "not recoverable") {
+		t.Errorf("remediation = %q, want it to name log_level: warn and say lines are not recoverable", rem)
+	}
+}
+
+func TestAsyncWriter_ReportsEachBurstOfDrops(t *testing.T) {
+	g := newGatedWriter(t)
+	aw := obs.NewAsyncWriter(g, 128, 0)
+	line := infoLine(t, 80)
+	burst := func(dropped int) {
+		mustWrite(t, aw, line) // fits: the queue is empty
+		for range dropped {
+			mustWrite(t, aw, line) // dropped: 160 > 128
+		}
+	}
+	mustWrite(t, aw, line) // A: the drain goroutine takes it and stalls
+	waitEntered(t, g)
+	burst(3)
+	g.tokens <- struct{}{} // A is written
+	letOneThrough(t, g)    // the fitted line
+	letOneThrough(t, g)    // report 1
+	mustWrite(t, aw, line) // B: a new stall, after report 1 was written
+	waitEntered(t, g)
+	reports := dropReports(t, g.String())
+	if len(reports) != 1 {
+		t.Fatalf("got %d reports after burst 1, want 1", len(reports))
+	}
+	checkReport(t, reports[0], 3, 3)
+
+	burst(2)
+	g.tokens <- struct{}{} // B is written
+	letOneThrough(t, g)    // the fitted line
+	letOneThrough(t, g)    // report 2
+	g.releaseAll()
+	if err := closeWithin(t, aw, 2*time.Second); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reports = dropReports(t, g.String())
+	if len(reports) != 2 {
+		t.Fatalf("got %d reports, want 2 (Close has nothing left to report)", len(reports))
+	}
+	checkReport(t, reports[1], 2, 5)
+	if got := aw.Dropped(); got != 5 {
+		t.Fatalf("Dropped() = %d, want 5", got)
+	}
+}
+
+func TestAsyncWriter_WarnKeptWhenSameSizeInfoDropped(t *testing.T) {
+	g := newGatedWriter(t)
+	// INFO limit 256, WARN/ERROR limit 256+192 = 448; every line is 64 bytes.
+	aw := obs.NewAsyncWriter(g, 256, 192)
+	info, warn := levelLine(t, "INFO", 64), levelLine(t, "WARN", 64)
+	errLine, warn2 := levelLine(t, "ERROR", 64), levelLine(t, "WARN+2", 64)
+	mustWrite(t, aw, info) // the drain goroutine takes it and stalls
+	waitEntered(t, g)
+	for range 4 {
+		mustWrite(t, aw, info) // queued: up to 256
+	}
+	mustWrite(t, aw, info) // 320 > 256: dropped
+	if got := aw.Dropped(); got != 1 {
+		t.Fatalf("Dropped() after the fifth INFO line = %d, want 1", got)
+	}
+	mustWrite(t, aw, warn)    // 320 <= 448: kept
+	mustWrite(t, aw, errLine) // 384 <= 448: kept
+	mustWrite(t, aw, warn2)   // 448 <= 448: kept
+	mustWrite(t, aw, warn)    // 512 > 448: dropped, the reserve is full
+	if got := aw.Dropped(); got != 2 {
+		t.Fatalf("Dropped() after the reserve filled = %d, want 2", got)
+	}
+	g.releaseAll()
+	if err := closeWithin(t, aw, 2*time.Second); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	lines := splitLines(g.String())
+	want := []string{}
+	for range 5 {
+		want = append(want, string(info))
+	}
+	want = append(want, string(warn), string(errLine), string(warn2))
+	if len(lines) != len(want)+1 {
+		t.Fatalf("got %d lines, want %d data lines and one report: %q", len(lines), len(want), lines)
+	}
+	for i, w := range want {
+		if lines[i]+"\n" != w {
+			t.Fatalf("line %d = %q, want %q", i, lines[i], w)
+		}
+	}
+	reports := dropReports(t, lines[len(want)])
+	if len(reports) != 1 || reports[0]["dropped"] != float64(2) {
+		t.Fatalf("last line = %q, want a report with dropped=2", lines[len(want)])
+	}
+}
+
+// TestAsyncWriter_LevelFieldFormatPinned is a format guard, not a red test:
+// it passes on the toolchain this was written for. The async writer's
+// WARN/ERROR reserve finds "level":"…" within the first 96 bytes of the
+// line, so a Go release that changes the JSONHandler layout must fail here,
+// not silently in production.
+func TestAsyncWriter_LevelFieldFormatPinned(t *testing.T) {
+	prefix := regexp.MustCompile(`^\{"time":"[^"]+","level":"(DEBUG|INFO|WARN|ERROR)"`)
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	for _, lvl := range []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelWarn, slog.LevelError} {
+		buf.Reset()
+		logger.Log(context.Background(), lvl, "m", "k", "v")
+		line := buf.String()
+		if !prefix.MatchString(line) {
+			t.Fatalf("%s line %q does not start with the pinned time/level layout", lvl, line)
+		}
+		if end := strings.Index(line, `"level":"`) + len(`"level":"`); end > 96 {
+			t.Fatalf(`%s line: "level":" ends at byte %d, past the writer's 96-byte scan`, lvl, end)
+		}
+	}
+}
+
+func TestAsyncWriter_FailedWriteCountsLostBytes(t *testing.T) {
+	fw := &failOnceWriter{}
+	aw := obs.NewAsyncWriter(fw, obs.DefaultAsyncBufferBytes, obs.DefaultAsyncReserveBytes)
+	line := infoLine(t, 101)
+	lost := len(line) - len(line)/2
+	mustWrite(t, aw, line)
+	err := closeWithin(t, aw, 2*time.Second)
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d bytes", lost)) ||
+		!strings.Contains(err.Error(), "write error") {
+		t.Fatalf("Close = %v, want an error naming %d bytes and a write error", err, lost)
+	}
+	fw.mu.Lock()
+	defer fw.mu.Unlock()
+	if len(fw.writes) != 2 {
+		t.Fatalf("output saw %d writes, want 2 (the short batch, not retried, then the report)", len(fw.writes))
+	}
+	reports := dropReports(t, string(fw.writes[1]))
+	if len(reports) != 1 || reports[0]["lost_bytes"] != float64(lost) || reports[0]["level"] != "ERROR" {
+		t.Fatalf("second write = %q, want an ERROR report with lost_bytes=%d", fw.writes[1], lost)
+	}
+}
+
+func TestAsyncWriter_CloseTimeoutNamesUnwrittenBytesAndRemediation(t *testing.T) {
+	g := newGatedWriter(t)
+	aw := obs.NewAsyncWriter(g, obs.DefaultAsyncBufferBytes, obs.DefaultAsyncReserveBytes)
+	line := infoLine(t, 64)
+	for range 3 {
+		mustWrite(t, aw, line)
+	}
+	waitEntered(t, g)
+	err := closeWithin(t, aw, 50*time.Millisecond)
+	if err == nil {
+		t.Fatal("Close with a stalled output returned nil, want a timeout error")
+	}
+	for _, want := range []string{fmt.Sprintf("%d bytes", 3*len(line)), "stdout", "stopped reading"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("timeout error %q does not contain %q", err, want)
+		}
+	}
+	g.releaseAll()
+	// Close returns nil only after the drain goroutine has exited: no leak.
+	if err := closeWithin(t, aw, 2*time.Second); err != nil {
+		t.Fatalf("Close after the output unblocked: %v", err)
 	}
 }
