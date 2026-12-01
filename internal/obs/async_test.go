@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -267,13 +268,18 @@ func TestAsyncWriter_FullQueueDropsWholeLinesAndCounts(t *testing.T) {
 	for _, l := range lines {
 		if l+"\n" == string(line) {
 			whole++
-		} else if !strings.Contains(l, "log: lines dropped") {
+		} else if !strings.Contains(l, `"msg":"log: lines dropped`) {
 			t.Fatalf("unexpected line (a fragment?): %q", l)
 		}
 	}
 	if whole != 2 {
 		t.Fatalf("got %d whole data lines, want 2 (stalled + fitted): %q", whole, lines)
 	}
+	reports := dropReports(t, g.String())
+	if len(reports) != 1 {
+		t.Fatalf("got %d drop reports, want exactly 1: %q", len(reports), lines)
+	}
+	checkReport(t, reports[0], 5, 5)
 }
 
 func TestAsyncWriter_OversizedLineIntoEmptyQueueIsKept(t *testing.T) {
@@ -322,7 +328,7 @@ func TestAsyncWriter_DroppedDoesNotWaitOnStalledDirectWrite(t *testing.T) {
 	}
 }
 
-const dropReportMsg = "log: lines dropped; stdout is not keeping up"
+const dropReportMsg = "log: lines dropped; log output fell behind"
 
 // dropReports decodes every drop report line in the output.
 func dropReports(t *testing.T, out string) []map[string]any {
@@ -352,8 +358,10 @@ func checkReport(t *testing.T, rec map[string]any, dropped, total float64) {
 			rec["dropped"], rec["dropped_total"], dropped, total)
 	}
 	rem, _ := rec["remediation"].(string)
-	if !strings.Contains(rem, "log_level: warn") || !strings.Contains(rem, "not recoverable") {
-		t.Errorf("remediation = %q, want it to name log_level: warn and say lines are not recoverable", rem)
+	for _, want := range []string{"log_level: warn", "not recoverable", "burst of queries", "slow or stopped stdout reader"} {
+		if !strings.Contains(rem, want) {
+			t.Errorf("remediation = %q, want it to contain %q (both causes, the fix, and that lines are not recoverable)", rem, want)
+		}
 	}
 }
 
@@ -491,17 +499,23 @@ func TestAsyncWriter_FailedWriteCountsLostBytes(t *testing.T) {
 
 func TestAsyncWriter_CloseTimeoutNamesUnwrittenBytesAndRemediation(t *testing.T) {
 	g := newGatedWriter(t)
-	aw := obs.NewAsyncWriter(g, obs.DefaultAsyncBufferBytes, obs.DefaultAsyncReserveBytes)
-	line := infoLine(t, 64)
-	for range 3 {
-		mustWrite(t, aw, line)
-	}
+	// Lines are 80 bytes: one fits under 128, a second does not.
+	aw := obs.NewAsyncWriter(g, 128, 0)
+	line := infoLine(t, 80)
+	mustWrite(t, aw, line) // the drain goroutine takes it and stalls
 	waitEntered(t, g)
+	mustWrite(t, aw, line) // fits: queued behind the stalled write
+	for range 3 {
+		mustWrite(t, aw, line) // dropped: 160 > 128, and never reported
+	}
 	err := closeWithin(t, aw, 50*time.Millisecond)
 	if err == nil {
 		t.Fatal("Close with a stalled output returned nil, want a timeout error")
 	}
-	for _, want := range []string{fmt.Sprintf("%d bytes", 3*len(line)), "stdout", "stopped reading"} {
+	for _, want := range []string{
+		fmt.Sprintf("%d bytes", 2*len(line)), "stdout", "stopped reading",
+		"3 log lines were dropped", "3 since start",
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("timeout error %q does not contain %q", err, want)
 		}
@@ -510,5 +524,84 @@ func TestAsyncWriter_CloseTimeoutNamesUnwrittenBytesAndRemediation(t *testing.T)
 	// Close returns nil only after the drain goroutine has exited: no leak.
 	if err := closeWithin(t, aw, 2*time.Second); err != nil {
 		t.Fatalf("Close after the output unblocked: %v", err)
+	}
+}
+
+// A repeat Close whose ctx is already done must not report a timeout once the
+// drain has finished: select would otherwise pick the ctx arm at random.
+func TestAsyncWriter_RepeatCloseWithCancelledCtxAfterDoneIsNil(t *testing.T) {
+	out := &syncBuffer{}
+	aw := obs.NewAsyncWriter(out, obs.DefaultAsyncBufferBytes, obs.DefaultAsyncReserveBytes)
+	mustWrite(t, aw, []byte("line\n"))
+	if err := closeWithin(t, aw, 2*time.Second); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := range 200 {
+		if err := aw.Close(ctx); err != nil {
+			t.Fatalf("repeat Close #%d with a cancelled ctx after the drain finished = %v, want nil", i, err)
+		}
+	}
+}
+
+// Writers racing Close must lose nothing and keep each goroutine's order: a
+// direct write must never overtake a queued line. Each writer logs until Close
+// has returned, so writes land before, during and after the switch to direct.
+func TestAsyncWriter_ConcurrentWritesRacingCloseStayWholeAndOrdered(t *testing.T) {
+	// The output is gated, so the queue is non-empty when Close starts.
+	out := newGatedWriter(t)
+	aw := obs.NewAsyncWriter(out, 256<<20, obs.DefaultAsyncReserveBytes)
+	logger := slog.New(slog.NewJSONHandler(aw, nil))
+	const goroutines = 8
+	started := make(chan struct{}, goroutines)
+	var closed atomic.Bool
+	var counts [goroutines]int
+	var wg sync.WaitGroup
+	for g := range goroutines {
+		wg.Go(func() {
+			for i := 0; !closed.Load(); i++ {
+				logger.Info("line", "g", g, "i", i)
+				counts[g] = i + 1
+				if i == 0 {
+					started <- struct{}{}
+				}
+			}
+		})
+	}
+	for range goroutines {
+		<-started
+	}
+	waitEntered(t, out) // the drain goroutine is stalled in the output
+	closeErr := make(chan error, 1)
+	go func() { closeErr <- closeWithin(t, aw, 10*time.Second) }()
+	out.releaseAll()
+	err := <-closeErr
+	closed.Store(true)
+	wg.Wait()
+	if err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if got := aw.Dropped(); got != 0 {
+		t.Fatalf("Dropped() = %d, want 0 with a large queue", got)
+	}
+	want := 0
+	for _, c := range counts {
+		want += c
+	}
+	lines := splitLines(out.String())
+	if len(lines) != want {
+		t.Fatalf("got %d lines, want %d", len(lines), want)
+	}
+	next := make([]int, goroutines)
+	for _, l := range lines {
+		var rec struct{ G, I int }
+		if err := json.Unmarshal([]byte(l), &rec); err != nil {
+			t.Fatalf("line is not whole JSON: %q: %v", l, err)
+		}
+		if rec.I != next[rec.G] {
+			t.Fatalf("goroutine %d: got i=%d, want %d", rec.G, rec.I, next[rec.G])
+		}
+		next[rec.G]++
 	}
 }

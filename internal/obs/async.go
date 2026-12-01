@@ -26,11 +26,12 @@ const levelScanBytes = 96
 // dropReportMsg and dropRemediation are the drop report's operator-facing
 // text.
 const (
-	dropReportMsg   = "log: lines dropped; stdout is not keeping up"
-	dropRemediation = "the process reading ward's stdout (journald, docker, a pipe) is slower than " +
-		"ward's log rate or has stopped reading; check it, or set log_level: warn in ward.yaml " +
-		"to stop the per-query info lines. Dropped lines are not recoverable: the dashboard " +
-		"keeps only the most recent decisions"
+	dropReportMsg   = "log: lines dropped; log output fell behind"
+	dropRemediation = "ward logged faster than it could write to stdout: either a burst of queries " +
+		"(more than about 4,000 log lines at once) or a slow or stopped stdout reader " +
+		"(journald, docker, a pipe). Set log_level: warn in ward.yaml to stop the per-query " +
+		"info lines, and check the reader if drops continue. Dropped lines are not recoverable: " +
+		"the dashboard keeps only the most recent decisions"
 )
 
 var (
@@ -47,6 +48,7 @@ const initialBufferBytes = 64 << 10
 // copies the line into a queue and returns; one background goroutine writes
 // the queue to the output. Before Close, Write never calls the output, so a
 // slow or stalled reader of the output never blocks the logging goroutine.
+// After Close, Write calls the output directly.
 //
 // Contract: each Write must be one complete log line. slog.JSONHandler
 // guarantees this (one Write per record). A line is queued whole or dropped
@@ -161,25 +163,39 @@ func (a *AsyncWriter) Dropped() uint64 { return a.droppedTotal.Load() }
 // switches Write to direct writes. It waits at most until ctx is done. It is
 // idempotent and safe to call concurrently; every call waits for the same
 // drain. It returns an error naming the bytes the output failed to take, or,
-// on timeout, the bytes not yet written. After a Close that timed out, the
+// on timeout, the bytes not yet written and the lines dropped (reported or
+// not). After a Close that timed out, the
 // drain goroutine may stay blocked in the output's Write, so call Close only
 // on the way out of the process.
 func (a *AsyncWriter) Close(ctx context.Context) error {
 	a.stopOnce.Do(func() { close(a.stop) })
 	select {
 	case <-a.done:
-		if a.lostTotal > 0 {
-			return fmt.Errorf("obs: %d bytes of log output could not be written to stdout (write error); "+
-				"check that ward's stdout is open and its reader is running", a.lostTotal)
-		}
-		return nil
+		return a.closeResult()
 	case <-ctx.Done():
+		select {
+		case <-a.done: // the drain finished too: not a timeout
+			return a.closeResult()
+		default:
+		}
 		a.mu.Lock()
 		pending := len(a.buf) + a.inFlight
+		unreported := a.dropped
 		a.mu.Unlock()
-		return fmt.Errorf("obs: log flush did not finish: %d bytes of log output were not written to stdout; "+
-			"check the process reading ward's stdout (journald, docker, a pipe): it stopped reading", pending)
+		return fmt.Errorf("obs: log flush did not finish: %d bytes of log output were not written to stdout "+
+			"and %d log lines were dropped (%d since start); "+
+			"check the process reading ward's stdout (journald, docker, a pipe): it stopped reading",
+			pending, unreported, a.droppedTotal.Load())
 	}
+}
+
+// closeResult is Close's result once the drain goroutine has exited.
+func (a *AsyncWriter) closeResult() error {
+	if a.lostTotal > 0 {
+		return fmt.Errorf("obs: %d bytes of log output could not be written to stdout (write error); "+
+			"check that ward's stdout is open and its reader is running", a.lostTotal)
+	}
+	return nil
 }
 
 // run is the drain goroutine: it writes the queue to the output whenever
@@ -224,14 +240,14 @@ func (a *AsyncWriter) drainOnce(stopping bool) bool {
 		a.lostBytes += lost
 		a.lostTotal += lost
 	}
-	if dropped > 0 || a.lostBytes > 0 {
-		a.writeReport(dropped)
-	}
 
 	a.mu.Lock()
 	a.spare = batch[:0]
-	a.inFlight = 0
+	a.inFlight = 0 // the batch is written: a stall in the report must not count it
 	a.mu.Unlock()
+	if dropped > 0 || a.lostBytes > 0 {
+		a.writeReport(dropped)
+	}
 	return true
 }
 
