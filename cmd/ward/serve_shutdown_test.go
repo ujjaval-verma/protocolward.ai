@@ -968,3 +968,134 @@ func captureStdout(t *testing.T) *safeBuffer {
 	})
 	return buf
 }
+
+// stalledStdout swaps os.Stdout for the write end of a pipe that is full and
+// that nobody reads, the shape of a stalled journald or docker log reader.
+// resume (idempotent) starts copying the pipe into out. Cleanup resumes,
+// restores os.Stdout and closes both ends. Only non-parallel tests may use
+// it.
+func stalledStdout(t *testing.T) (out *safeBuffer, resume func()) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out = &safeBuffer{}
+	copied := make(chan struct{})
+	var once sync.Once
+	resume = func() {
+		once.Do(func() {
+			go func() {
+				defer close(copied)
+				_, _ = io.Copy(out, r)
+			}()
+		})
+	}
+	prev := os.Stdout
+	t.Cleanup(func() {
+		resume()
+		os.Stdout = prev
+		_ = w.Close()
+		<-copied
+		_ = r.Close()
+	})
+	fillPipe(t, w)
+	os.Stdout = w
+	return out, resume
+}
+
+// fillPipe writes newline-terminated filler into w until a write times out:
+// 4 KiB chunks first, then single bytes, because a pipe takes a write of up
+// to PIPE_BUF bytes only whole.
+func fillPipe(t *testing.T, w *os.File) {
+	t.Helper()
+	const maxFill = 4 << 20
+	chunk := []byte(strings.Repeat(strings.Repeat("f", 63)+"\n", 64))
+	total := 0
+	for _, p := range [][]byte{chunk, []byte("\n")} {
+		for {
+			if total > maxFill {
+				t.Fatalf("wrote %d bytes into a pipe nobody reads without it filling", total)
+			}
+			if err := w.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+				t.Fatalf("pipe write deadline: %v", err)
+			}
+			n, err := w.Write(p)
+			total += n
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("filling the pipe: %v", err)
+			}
+		}
+	}
+	if err := w.SetWriteDeadline(time.Time{}); err != nil {
+		t.Fatalf("pipe write deadline: %v", err)
+	}
+}
+
+// TestServeRun_StalledStdoutDoesNotStallDNS: with stdout a full pipe nobody
+// reads, ward serve still starts and answers a query. Once the reader
+// resumes and ward stops, every line is on stdout, including that query's
+// upstream-failure line and "ward serve: stopped".
+func TestServeRun_StalledStdoutDoesNotStallDNS(t *testing.T) {
+	out, resume := stalledStdout(t)
+	w := startInProcWard(t, "", serveOpts{})
+	q := new(dns.Msg)
+	q.SetQuestion("stalled.example.test.", dns.TypeA)
+	c := &dns.Client{Timeout: 2 * time.Second}
+	if _, _, err := c.Exchange(q, w.dnsAddr); err != nil {
+		t.Fatalf("query with stdout stalled: %v", err)
+	}
+	resume()
+	w.stop(t)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(out.String(), `"msg":"ward serve: stopped"`) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no \"ward serve: stopped\" line on stdout within 5s; got:\n%s", stdoutTail(out.String()))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	got := out.String()
+	// No closing quote: the name may or may not carry its trailing dot.
+	for _, want := range []string{`"msg":"all upstream resolvers failed"`, `"qname":"stalled.example.test`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("stdout has no %s; got:\n%s", want, stdoutTail(got))
+		}
+	}
+	if strings.Contains(got, "log: lines dropped") {
+		t.Errorf("stdout reports dropped lines; got:\n%s", stdoutTail(got))
+	}
+}
+
+// stdoutTail returns the end of s, without the pipe filler, for failure messages.
+func stdoutTail(s string) string {
+	if i := strings.LastIndex(s, "ffff\n"); i >= 0 {
+		s = s[i+len("ffff\n"):]
+	}
+	const keep = 4096
+	if len(s) > keep {
+		return s[len(s)-keep:]
+	}
+	return s
+}
+
+// TestFlushBeforeExit: the forced-exit wrapper flushes the log for at most
+// forcedExitFlushBudget, then exits with the code it was given.
+func TestFlushBeforeExit(t *testing.T) {
+	var events []string
+	flush := func(d time.Duration) { events = append(events, fmt.Sprintf("flush(%s)", d)) }
+	exit := func(code int) { events = append(events, fmt.Sprintf("exit(%d)", code)) }
+	flushBeforeExit(flush, exit)(130)
+	want := []string{"flush(100ms)", "exit(130)"}
+	if !reflect.DeepEqual(events, want) {
+		t.Fatalf("events = %q, want %q", events, want)
+	}
+	if forcedExitFlushBudget != 100*time.Millisecond {
+		t.Fatalf("forcedExitFlushBudget = %s, want 100ms", forcedExitFlushBudget)
+	}
+	if flushBeforeExit(flush, nil) == nil {
+		t.Fatal("flushBeforeExit with a nil exit returned nil, want a function that calls os.Exit")
+	}
+}
