@@ -74,7 +74,7 @@ When the fast path forwards a name, `dataplane.classifyAsync` asks a classifier 
 4. Blocklist match: answer with the configured block response and emit `policy: blocked` with list and rule.
 5. Otherwise forward upstream over DoT. If a classifier is configured, classify asynchronously; with the built-in detector, a non-benign result is recorded as a dashboard flag with its score and reasons. The answer is never delayed or changed by the verdict in the beta.
 
-Log lines are written to stdout by a background goroutine (`obs.AsyncWriter`), so a query never waits on stdout, even when the process reading it stops. A full queue (1 MiB) drops new lines, counts them and reports them in an ERROR `log: lines dropped` line; WARN and ERROR lines have 256 KiB of extra reserved room. `ward serve` flushes the queue before it exits.
+Log lines are written to stdout by a background goroutine (`obs.AsyncWriter`), so a query never waits on stdout, even when the process reading it stops. A full queue (1 MiB) drops new lines, counts them and reports them in an ERROR `log: lines dropped` line; WARN and ERROR lines have 256 KiB of extra reserved room. The queue fills when the reader is slow or stopped, and also when a burst of queries (more than about 4,000 log lines at once) is logged before the writer goroutine gets a turn, so a large enough burst drops lines even with a healthy reader. `ward serve` flushes the queue before it exits.
 
 ## Known limits (public beta)
 
