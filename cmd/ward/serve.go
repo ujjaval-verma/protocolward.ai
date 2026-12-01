@@ -582,6 +582,48 @@ func newServeDataplane(opts serveOpts, dpCfg dataplane.Config) (*dataplane.Serve
 	return srv, nil
 }
 
+// logFlushBudget bounds the final log flush when serveRun returns: how long
+// ward waits for a stalled stdout reader before it exits anyway.
+const logFlushBudget = 2 * time.Second
+
+// forcedExitFlushBudget bounds the log flush before a second-signal forced
+// exit, so the exit stays immediate even when stdout is stalled.
+const forcedExitFlushBudget = 100 * time.Millisecond
+
+// installServeLogger makes the default logger write JSON at level to an
+// obs.AsyncWriter on stdout, so no log call waits on stdout, and returns the
+// flush that stops it. The flush writes every line queued before it, in the
+// order the handler serialised them, then switches to direct writes, so once
+// the flush completes a line logged after it is written after everything
+// queued and never lost; after a timed-out flush, later lines may be lost.
+// It waits at most budget (ctx may already be cancelled by a signal) and
+// reports a failure on stderr, never through slog: stdout is the stuck
+// thing. serveRun defers it first, so it runs after the hatch is disarmed:
+// a signal during a stalled final flush is ignored for up to logFlushBudget.
+func installServeLogger(ctx context.Context, level string) func(budget time.Duration) {
+	aw := obs.NewAsyncWriter(os.Stdout, obs.DefaultAsyncBufferBytes, obs.DefaultAsyncReserveBytes)
+	slog.SetDefault(obs.NewLogger(level, aw))
+	return func(budget time.Duration) {
+		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
+		defer cancel()
+		if err := aw.Close(flushCtx); err != nil {
+			fmt.Fprintln(os.Stderr, "ward serve: "+err.Error())
+		}
+	}
+}
+
+// flushBeforeExit wraps the hatch's exit function: it flushes the log for at
+// most forcedExitFlushBudget, then exits with code. A nil exit means os.Exit.
+func flushBeforeExit(flush func(time.Duration), exit func(int)) func(int) {
+	if exit == nil {
+		exit = os.Exit
+	}
+	return func(code int) {
+		flush(forcedExitFlushBudget)
+		exit(code)
+	}
+}
+
 // serveRun is the testable core of the serve subcommand. It returns a
 // *serveError on error (Code 1 or 2). A nil return means clean exit.
 func serveRun(ctx context.Context, opts serveOpts) error {
@@ -592,7 +634,8 @@ func serveRun(ctx context.Context, opts serveOpts) error {
 	}
 
 	// ── Step 3: Bootstrap structured logging ─────────────────────────────────
-	slog.SetDefault(obs.NewLogger(cfg.LogLevel))
+	flushLog := installServeLogger(ctx, cfg.LogLevel)
+	defer flushLog(logFlushBudget) // registered first, so it runs last
 
 	// ── Step 3b: Dashboard flag (format and loopback) ────────────────────────
 	// Loopback-only bind is load-bearing per invariant 4 corollary
@@ -625,7 +668,7 @@ func serveRun(ctx context.Context, opts serveOpts) error {
 
 	// ── Step 4e: Construct slow-path adapter (if cfg.Model present) ──────────
 	classifier, closeClassifier, modelStartFailed := newServeClassifier(ctx, cfg)
-	hatch := newExitHatch(opts.notifySignals, opts.exit)
+	hatch := newExitHatch(opts.notifySignals, flushBeforeExit(flushLog, opts.exit))
 	defer hatch.disarm()
 	// Deferred so every return path reaps the child after any srv.Shutdown has drained classifyAsync (Risk #2).
 	// The hatch is disarmed after the reap: while its budget (timeouts.shutdown + 2s from the first

@@ -756,9 +756,9 @@ func (s *Server) handleQuery(w dns.ResponseWriter, req *dns.Msg) {
 	q := req.Question[0]
 	// This is the one fold per query. The decoy set, policy.Engine and the list
 	// matchers compare the folded name verbatim and never fold again;
-	// classifyAsync, the recorders and the `policy:` log lines receive the same
-	// qname. The `query` and upstream-failure log lines log the name as
-	// received, and the block-response write-failure log folds on its own. A name
+	// classifyAsync, the recorders and every log line (`policy:`, `query` and
+	// the upstream-failure lines) carry the same qname. Only the block-response
+	// write-failure log folds on its own (it runs only on a failed write). A name
 	// ending in an escaped dot (`example.com\..`) folds to `example.com\.`; every
 	// probe of it contains `\`, which no list entry can contain because
 	// NormalizeName rejects it, so it misses.
@@ -808,12 +808,12 @@ func (s *Server) handleQuery(w dns.ResponseWriter, req *dns.Msg) {
 		// was reached. For block the wire write happens above; for
 		// allow/forward we wait until the upstream call has run.
 		s.logAttribution(w, q, qname, d)
-		s.forwardUpstream(w, req)
+		s.forwardUpstream(w, req, qname)
 		if s.cfg.Decisions != nil {
 			s.cfg.Decisions.Record(qname, "allow", d.MatchedLabel)
 		}
 	case policy.ActionForward:
-		s.forwardUpstream(w, req)
+		s.forwardUpstream(w, req, qname)
 		if s.cfg.Decisions != nil {
 			s.cfg.Decisions.Record(qname, "forward", "")
 		}
@@ -977,8 +977,9 @@ func (s *Server) logAttribution(w dns.ResponseWriter, q dns.Question, qname stri
 // QueryTimeout deadline. With a fallback configured, the first attempt is
 // capped at half the budget so a hanging primary still leaves the fallback
 // time to answer; a primary that fails fast leaves the fallback
-// everything that remains.
-func (s *Server) forwardUpstream(w dns.ResponseWriter, req *dns.Msg) {
+// everything that remains. qname is the folded name from handleQuery; the
+// `query` and upstream-failure log lines log it as is.
+func (s *Server) forwardUpstream(w dns.ResponseWriter, req *dns.Msg, qname string) {
 	start := time.Now()
 	n := uint64(len(s.cfg.Resolvers))
 
@@ -1002,7 +1003,7 @@ func (s *Server) forwardUpstream(w dns.ResponseWriter, req *dns.Msg) {
 			nextResolver := s.cfg.Resolvers[nextIdx]
 			firstResolver, firstErr := resolver, err
 			slog.Warn("upstream attempt failed; retrying on next resolver",
-				"qname", req.Question[0].Name,
+				"qname", qname,
 				"upstream", firstResolver.Address(),
 				"next", nextResolver.Address(),
 				"timed_out", errors.Is(firstErr, context.DeadlineExceeded),
@@ -1013,7 +1014,7 @@ func (s *Server) forwardUpstream(w dns.ResponseWriter, req *dns.Msg) {
 			resolver = nextResolver
 			if err != nil {
 				slog.Error("all upstream resolvers failed",
-					"qname", req.Question[0].Name,
+					"qname", qname,
 					"qtype", dns.TypeToString[req.Question[0].Qtype],
 					"upstream", resolver.Address(),
 					"error", err.Error(),
@@ -1024,7 +1025,7 @@ func (s *Server) forwardUpstream(w dns.ResponseWriter, req *dns.Msg) {
 			}
 		} else {
 			slog.Error("all upstream resolvers failed",
-				"qname", req.Question[0].Name,
+				"qname", qname,
 				"qtype", dns.TypeToString[req.Question[0].Qtype],
 				"upstream", resolver.Address(),
 				"error", err.Error(),
@@ -1045,7 +1046,7 @@ func (s *Server) forwardUpstream(w dns.ResponseWriter, req *dns.Msg) {
 		src = ra.String()
 	}
 	slog.Info("query",
-		"qname", req.Question[0].Name,
+		"qname", qname,
 		"qtype", dns.TypeToString[req.Question[0].Qtype],
 		"upstream", resolver.Address(),
 		"rtt_ms", rtt.Milliseconds(),

@@ -51,7 +51,7 @@ When the fast path forwards a name, `dataplane.classifyAsync` asks a classifier 
 | `internal/upstream` | Pooled DNS-over-TLS upstream client (up to 16 connections) | No |
 | `internal/model` | Sibling-process classifier adapter (spawn, stdio RPC, input sanitising) | No |
 | `internal/update` | TUF metadata + cosign signature verification | No |
-| `internal/obs` | `slog` JSON logger setup and test log capture | No |
+| `internal/obs` | `slog` JSON logger setup, a bounded asynchronous stdout writer, and test log capture | No |
 | `internal/web` | Read-only dashboard and `/healthz` | No |
 | `pkg/schema` | Typed verdicts, `Assessment`, `Reason` | **Yes, Apache-2.0** |
 | `pkg/model` | `Classifier` and optional `Assessor` interfaces | **Yes, Apache-2.0** |
@@ -68,11 +68,13 @@ When the fast path forwards a name, `dataplane.classifyAsync` asks a classifier 
 
 ## Data flow for one query
 
-1. A query arrives at `internal/dataplane`, which folds the name with `hostlist.FoldName` (lowercase, one trailing dot stripped). This is the only fold on the decision path: the decoy set, policy engine and list matchers compare the folded name verbatim, and the `policy:` log lines and the decision recorder report it. The `query` and upstream-failure log lines still carry the name as received, and the block-response write-failure log folds on its own.
+1. A query arrives at `internal/dataplane`, which folds the name with `hostlist.FoldName` (lowercase, one trailing dot stripped). This is the only fold on the decision path: the decoy set, policy engine and list matchers compare the folded name verbatim, and every log line (`policy:`, `query` and the upstream-failure lines) and the decision recorder report it. Only the block-response write-failure log folds on its own.
 2. Decoy match (checked first, in the dataplane): emit `policy: alert` with the decoy ID, answer with the configured block response, never forward.
 3. Otherwise the dataplane calls `policy.Engine.Decide(qname)`. Allowlist match: forward upstream and emit `policy: allowed`.
 4. Blocklist match: answer with the configured block response and emit `policy: blocked` with list and rule.
 5. Otherwise forward upstream over DoT. If a classifier is configured, classify asynchronously; with the built-in detector, a non-benign result is recorded as a dashboard flag with its score and reasons. The answer is never delayed or changed by the verdict in the beta.
+
+Log lines are written to stdout by a background goroutine (`obs.AsyncWriter`), so a query never waits on stdout, even when the process reading it stops. A full queue (1 MiB) drops new lines, counts them and reports them in an ERROR `log: lines dropped` line; WARN and ERROR lines have 256 KiB of extra reserved room. The queue fills when the reader is slow or stopped, and also when a burst of queries (more than about 4,000 log lines at once) is logged before the writer goroutine gets a turn, so a large enough burst drops lines even with a healthy reader. `ward serve` flushes the queue before it exits.
 
 ## Known limits (public beta)
 
