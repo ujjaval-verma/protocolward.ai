@@ -593,8 +593,9 @@ const forcedExitFlushBudget = 100 * time.Millisecond
 // installServeLogger makes the default logger write JSON at level to an
 // obs.AsyncWriter on stdout, so no log call waits on stdout, and returns the
 // flush that stops it. The flush writes every line queued before it, in the
-// order the handler serialised them, then switches to direct writes, so a
-// line logged after it is written after everything queued and never lost.
+// order the handler serialised them, then switches to direct writes, so once
+// the flush completes a line logged after it is written after everything
+// queued and never lost; after a timed-out flush, later lines may be lost.
 // It waits at most budget (ctx may already be cancelled by a signal) and
 // reports a failure on stderr, never through slog: stdout is the stuck
 // thing. serveRun defers it first, so it runs after the hatch is disarmed:

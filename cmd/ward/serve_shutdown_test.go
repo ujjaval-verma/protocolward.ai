@@ -1058,8 +1058,7 @@ func TestServeRun_StalledStdoutDoesNotStallDNS(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	got := out.String()
-	// No closing quote: the name may or may not carry its trailing dot.
-	for _, want := range []string{`"msg":"all upstream resolvers failed"`, `"qname":"stalled.example.test`} {
+	for _, want := range []string{`"msg":"all upstream resolvers failed"`, `"qname":"stalled.example.test"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("stdout has no %s; got:\n%s", want, stdoutTail(got))
 		}
