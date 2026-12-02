@@ -1236,6 +1236,10 @@ var errorPrecedenceRows = []struct {
 		precedenceDoc(nil, "---\nlisten: x\n"), "unknown", "parse",
 	},
 	{
+		"extra document before block_response", precedenceDoc(nil, "block_response:\n  mode: \"bogus\"\n---\nlisten: x\n"),
+		precedenceDoc(nil, "block_response:\n  mode: \"bogus\"\n"), "parse", "block_response.mode",
+	},
+	{
 		"block_response before log_buffer", precedenceDoc(nil, "block_response:\n  mode: \"bogus\"\nlog_buffer: \"bogus\"\n"),
 		precedenceDoc(nil, "log_buffer: \"bogus\"\n"), "block_response.mode", "log_buffer",
 	},
