@@ -1178,3 +1178,154 @@ func TestExport_LogBuffer_CanonicalAndOmittedAtDefault(t *testing.T) {
 		}
 	}
 }
+
+// precedenceDoc builds a config file from the minimum-valid fields, with any
+// of listen, log_level, upstreams or timeouts replaced by the override (an
+// empty override omits the field), followed by extra top-level text.
+func precedenceDoc(over map[string]string, extra string) string {
+	parts := []struct{ key, def string }{
+		{"listen", "listen: \"127.0.0.1:5354\"\n"},
+		{"log_level", "log_level: \"info\"\n"},
+		{"upstreams", "upstreams:\n  - address: \"9.9.9.9:853\"\n    server_name: \"dns.quad9.net\"\n"},
+		{"timeouts", "timeouts:\n  dial: \"3s\"\n  query: \"2s\"\n  shutdown: \"5s\"\n"},
+	}
+	var b strings.Builder
+	for _, p := range parts {
+		if v, ok := over[p.key]; ok {
+			b.WriteString(v)
+			continue
+		}
+		b.WriteString(p.def)
+	}
+	b.WriteString(extra)
+	return b.String()
+}
+
+func timeoutsYAML(dial, query, shutdown string) map[string]string {
+	return map[string]string{"timeouts": "timeouts:\n  dial: \"" + dial + "\"\n  query: \"" + query + "\"\n  shutdown: \"" + shutdown + "\"\n"}
+}
+
+func mergeOver(a, b map[string]string) map[string]string {
+	out := map[string]string{}
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		out[k] = v
+	}
+	return out
+}
+
+// errorPrecedenceRows pins which error Load returns when a file has two
+// faults. both has the winning fault and the second fault; second has only the
+// second fault. want is "unknown" (*UnknownKeyError), "parse" (*ParseError) or
+// a ValidationError field.
+var errorPrecedenceRows = []struct {
+	name, both, second, want, secondWant string
+}{
+	{
+		"unknown key before bad listen", precedenceDoc(map[string]string{"listen": "listen: \"nonsense\"\n"}, "bogus: 1\n"),
+		precedenceDoc(map[string]string{"listen": "listen: \"nonsense\"\n"}, ""), "unknown", "listen",
+	},
+	{
+		"type error before null key", precedenceDoc(map[string]string{"listen": "listen: [1]\n"}, "~: 1\n"),
+		precedenceDoc(nil, "~: 1\n"), "parse", "unknown",
+	},
+	{
+		"null key before extra document", precedenceDoc(nil, "~: 1\n---\nlisten: x\n"),
+		precedenceDoc(nil, "---\nlisten: x\n"), "unknown", "parse",
+	},
+	{
+		"block_response before log_buffer", precedenceDoc(nil, "block_response:\n  mode: \"bogus\"\nlog_buffer: \"bogus\"\n"),
+		precedenceDoc(nil, "log_buffer: \"bogus\"\n"), "block_response.mode", "log_buffer",
+	},
+	{
+		"log_buffer before timeouts parse", precedenceDoc(timeoutsYAML("x", "2s", "5s"), "log_buffer: \"bogus\"\n"),
+		precedenceDoc(timeoutsYAML("x", "2s", "5s"), ""), "log_buffer", "timeouts.dial",
+	},
+	{
+		"dial parse before query parse", precedenceDoc(timeoutsYAML("x", "x", "5s"), ""),
+		precedenceDoc(timeoutsYAML("3s", "x", "5s"), ""), "timeouts.dial", "timeouts.query",
+	},
+	{
+		"query parse before shutdown parse", precedenceDoc(timeoutsYAML("3s", "x", "x"), ""),
+		precedenceDoc(timeoutsYAML("3s", "2s", "x"), ""), "timeouts.query", "timeouts.shutdown",
+	},
+	{
+		"timeouts parse before validate", precedenceDoc(mergeOver(timeoutsYAML("3s", "2s", "x"), map[string]string{"listen": ""}), ""),
+		precedenceDoc(map[string]string{"listen": ""}, ""), "timeouts.shutdown", "listen",
+	},
+	{
+		"listen before log_level", precedenceDoc(map[string]string{"listen": "", "log_level": "log_level: \"loud\"\n"}, ""),
+		precedenceDoc(map[string]string{"log_level": "log_level: \"loud\"\n"}, ""), "listen", "log_level",
+	},
+	{
+		"log_level before upstreams", precedenceDoc(map[string]string{"log_level": "log_level: \"loud\"\n", "upstreams": "upstreams: []\n"}, ""),
+		precedenceDoc(map[string]string{"upstreams": "upstreams: []\n"}, ""), "log_level", "upstreams",
+	},
+	{
+		"upstreams before blocklists", precedenceDoc(map[string]string{"upstreams": "upstreams: []\n"}, "blocklists: []\n"),
+		precedenceDoc(nil, "blocklists: []\n"), "upstreams", "blocklists",
+	},
+	{
+		"upstream address before server_name",
+		precedenceDoc(map[string]string{"upstreams": "upstreams:\n  - address: \"bad\"\n    server_name: \"\"\n"}, ""),
+		precedenceDoc(map[string]string{"upstreams": "upstreams:\n  - address: \"9.9.9.9:853\"\n    server_name: \"\"\n"}, ""),
+		"upstreams[0].address", "upstreams[0].server_name",
+	},
+	{
+		"blocklists before allowlists", precedenceDoc(nil, "blocklists: []\nallowlists: []\n"),
+		precedenceDoc(nil, "allowlists: []\n"), "blocklists", "allowlists",
+	},
+	{
+		"allowlists before decoys", precedenceDoc(nil, "allowlists: []\ndecoys: []\n"),
+		precedenceDoc(nil, "decoys: []\n"), "allowlists", "decoys",
+	},
+	{
+		"decoys before model", precedenceDoc(nil, "decoys: []\nmodel:\n  builtin: \"lexical\"\n  command: [\"x\"]\n"),
+		precedenceDoc(nil, "model:\n  builtin: \"lexical\"\n  command: [\"x\"]\n"), "decoys", "model",
+	},
+	{
+		"model before timeouts", precedenceDoc(timeoutsYAML("0s", "2s", "5s"), "model:\n  builtin: \"lexical\"\n  command: [\"x\"]\n"),
+		precedenceDoc(timeoutsYAML("0s", "2s", "5s"), ""), "model", "timeouts.dial",
+	},
+	{
+		"dial before query when not positive", precedenceDoc(timeoutsYAML("0s", "0s", "5s"), ""),
+		precedenceDoc(timeoutsYAML("3s", "0s", "5s"), ""), "timeouts.dial", "timeouts.query",
+	},
+	{
+		"query before shutdown when not positive", precedenceDoc(timeoutsYAML("3s", "0s", "0s"), ""),
+		precedenceDoc(timeoutsYAML("3s", "2s", "0s"), ""), "timeouts.query", "timeouts.shutdown",
+	},
+}
+
+func assertPrecedenceWinner(t *testing.T, err error, want string) {
+	t.Helper()
+	var uk *config.UnknownKeyError
+	var pe *config.ParseError
+	switch want {
+	case "unknown":
+		if !errors.As(err, &uk) {
+			t.Fatalf("want *UnknownKeyError, got %T: %v", err, err)
+		}
+	case "parse":
+		if !errors.As(err, &pe) {
+			t.Fatalf("want *ParseError, got %T: %v", err, err)
+		}
+	default:
+		assertValidationField(t, err, want)
+	}
+}
+
+func TestLoad_ErrorPrecedence(t *testing.T) {
+	for _, row := range errorPrecedenceRows {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := loadYAMLString(t, row.both)
+			assertPrecedenceWinner(t, err, row.want)
+			// The second fault alone must produce its own error, so the
+			// row cannot pass vacuously.
+			_, err = loadYAMLString(t, row.second)
+			assertPrecedenceWinner(t, err, row.secondWant)
+		})
+	}
+}
