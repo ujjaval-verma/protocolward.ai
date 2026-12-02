@@ -51,7 +51,7 @@ func TestYAMLKeys_FromTags(t *testing.T) {
 	}{
 		{reflect.TypeOf(Upstream{}), []string{"address", "server_name", "ca_bundle"}},
 		{reflect.TypeOf(hostlist.Source{}), []string{"id", "path"}},
-		{reflect.TypeOf(rawConfig{}), []string{"listen", "log_level", "upstreams", "blocklists", "allowlists", "decoys", "block_response", "timeouts", "model"}},
+		{reflect.TypeOf(rawConfig{}), []string{"listen", "log_level", "log_buffer", "upstreams", "blocklists", "allowlists", "decoys", "block_response", "timeouts", "model"}},
 	}
 	for _, tc := range cases {
 		if got := yamlKeys(tc.typ); !reflect.DeepEqual(got, tc.want) {

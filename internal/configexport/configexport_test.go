@@ -68,6 +68,39 @@ timeouts:
 	}
 }
 
+func TestMarshal_LogBufferKeyAfterLogLevel(t *testing.T) {
+	const want = `listen: 127.0.0.1:53
+log_level: info
+log_buffer: 4MiB
+upstreams: []
+timeouts:
+    dial: 3s
+    query: 2s
+    shutdown: 5s
+`
+	doc := configexport.Document{
+		Listen:    "127.0.0.1:53",
+		LogLevel:  "info",
+		LogBuffer: "4MiB",
+		Timeouts:  configexport.Timeouts{Dial: "3s", Query: "2s", Shutdown: "5s"},
+	}
+	got, err := configexport.Marshal(doc)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if string(got) != want {
+		t.Errorf("Marshal\n--- got ---\n%s--- want ---\n%s", got, want)
+	}
+	doc.LogBuffer = ""
+	got, err = configexport.Marshal(doc)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(got), "log_buffer") {
+		t.Errorf("empty LogBuffer should be omitted; got:\n%s", got)
+	}
+}
+
 func TestMarshal_ListsAndBlockResponse(t *testing.T) {
 	const want = `listen: 127.0.0.1:53
 log_level: info

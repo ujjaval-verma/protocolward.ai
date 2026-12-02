@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -89,10 +90,24 @@ type ModelConfig struct {
 	Builtin string   `yaml:"builtin"`
 }
 
+// DefaultLogBufferBytes is the async stdout log queue bound used when
+// ward.yaml omits log_buffer (1MiB).
+const DefaultLogBufferBytes = 1 << 20
+
+// MinLogBufferBytes is the smallest log_buffer ward.yaml accepts (256KiB).
+const MinLogBufferBytes = 256 << 10
+
+// MaxLogBufferBytes is the largest log_buffer ward.yaml accepts (16MiB).
+const MaxLogBufferBytes = 16 << 20
+
 // Config is the fully-validated ward configuration.
 type Config struct {
-	Listen        string
-	LogLevel      string
+	Listen   string
+	LogLevel string
+	// LogBuffer is the async stdout log queue bound in bytes (ward.yaml
+	// `log_buffer`); always within [MinLogBufferBytes, MaxLogBufferBytes]
+	// after Load.
+	LogBuffer     int
 	Upstreams     []Upstream
 	Blocklists    []hostlist.Source
 	Allowlists    []hostlist.Source
@@ -106,6 +121,7 @@ type Config struct {
 type rawConfig struct {
 	Listen        string             `yaml:"listen"`
 	LogLevel      string             `yaml:"log_level"`
+	LogBuffer     string             `yaml:"log_buffer"`
 	Upstreams     []Upstream         `yaml:"upstreams"`
 	Blocklists    *[]hostlist.Source `yaml:"blocklists"`
 	Allowlists    *[]hostlist.Source `yaml:"allowlists"`
@@ -165,6 +181,9 @@ func (e *ValidationError) Error() string {
 // output. Redacting them is deferred to the Pro tier hardening pass
 // (post-v0.1) — see invariant 6's scope (hostnames only) in
 // docs/engineering/invariants.md.
+//
+// log_buffer is exported, in canonical KiB/MiB form, only when it differs
+// from the default.
 func Export(c Config) ([]byte, error) {
 	doc := configexport.Document{
 		Listen:     c.Listen,
@@ -177,6 +196,9 @@ func Export(c Config) ([]byte, error) {
 			Query:    c.Timeouts.Query.String(),
 			Shutdown: c.Timeouts.Shutdown.String(),
 		},
+	}
+	if c.LogBuffer > 0 && c.LogBuffer != DefaultLogBufferBytes {
+		doc.LogBuffer = formatLogBuffer(c.LogBuffer)
 	}
 	// block_response is omitted entirely when it equals the address-mode
 	// defaults — keeps export output minimal and round-trip-correct
@@ -194,6 +216,15 @@ func Export(c Config) ([]byte, error) {
 		doc.BlockResponse = rb
 	}
 	return configexport.Marshal(doc)
+}
+
+// formatLogBuffer renders a byte count as "<n>MiB" when it is a whole
+// number of MiB, else "<n>KiB". Load only produces whole KiB.
+func formatLogBuffer(n int) string {
+	if n%(1<<20) == 0 {
+		return strconv.Itoa(n>>20) + "MiB"
+	}
+	return strconv.Itoa(n>>10) + "KiB"
 }
 
 // exportUpstreams drops the runtime-only RootCAs pool. A nil input stays
@@ -305,6 +336,11 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 
+	logBuffer, err := parseLogBuffer(raw.LogBuffer)
+	if err != nil {
+		return Config{}, err
+	}
+
 	// Parse durations.
 	dialDur, err := time.ParseDuration(raw.Timeouts.Dial)
 	if err != nil {
@@ -331,6 +367,7 @@ func Load(path string) (Config, error) {
 	cfg := Config{
 		Listen:        raw.Listen,
 		LogLevel:      raw.LogLevel,
+		LogBuffer:     logBuffer,
 		Upstreams:     raw.Upstreams,
 		Blocklists:    bl,
 		Allowlists:    al,
@@ -561,6 +598,55 @@ func (c Config) validate() error {
 	}
 
 	return nil
+}
+
+// parseLogBuffer turns a log_buffer size string ("256KiB", "4MiB") into
+// bytes. An empty string means DefaultLogBufferBytes. Only whole KiB or
+// MiB are accepted (case-sensitive unit, digits only), and the result must
+// be within [MinLogBufferBytes, MaxLogBufferBytes].
+func parseLogBuffer(raw string) (int, error) {
+	if raw == "" {
+		return DefaultLogBufferBytes, nil
+	}
+	echo := truncateEcho(raw, 64)
+	formatErr := &ValidationError{
+		Field:   "log_buffer",
+		Message: fmt.Sprintf("must be a whole number of KiB or MiB, got %q — remediation: write log_buffer as digits followed by KiB or MiB, e.g. \"4MiB\", or omit it to use 1MiB", echo),
+	}
+	rangeErr := &ValidationError{
+		Field:   "log_buffer",
+		Message: fmt.Sprintf("must be from 256KiB to 16MiB, got %q — remediation: set log_buffer between 256KiB and 16MiB, e.g. \"4MiB\", or omit it to use 1MiB; to cut log volume instead, set log_level: warn", echo),
+	}
+	var digits string
+	var unit int64
+	switch {
+	case strings.HasSuffix(raw, "KiB"):
+		digits, unit = strings.TrimSuffix(raw, "KiB"), 1<<10
+	case strings.HasSuffix(raw, "MiB"):
+		digits, unit = strings.TrimSuffix(raw, "MiB"), 1<<20
+	default:
+		return 0, formatErr
+	}
+	if digits == "" {
+		return 0, formatErr
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, formatErr
+		}
+	}
+	n, err := strconv.ParseUint(digits, 10, 32)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) {
+			return 0, rangeErr
+		}
+		return 0, formatErr
+	}
+	v := int64(n) * unit
+	if v < MinLogBufferBytes || v > MaxLogBufferBytes {
+		return 0, rangeErr
+	}
+	return int(v), nil
 }
 
 // truncateEcho caps a user-supplied value echoed into an error message at
