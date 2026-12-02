@@ -293,16 +293,8 @@ func Load(path string) (Config, error) {
 		return Config{}, &ParseError{Path: path, Err: err}
 	}
 
-	var raw rawConfig
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(&raw); err != nil && !errors.Is(err, io.EOF) {
-		return Config{}, classifyDecodeError(path, err)
-	}
-	if keys := nullKeys(data); len(keys) > 0 {
-		return Config{}, &UnknownKeyError{Path: path, Keys: keys}
-	}
-	if err := rejectExtraDocuments(path, dec); err != nil {
+	raw, err := decodeRaw(path, data)
+	if err != nil {
 		return Config{}, err
 	}
 
@@ -310,30 +302,6 @@ func Load(path string) (Config, error) {
 	// is a deployment decision and must be explicit (see ward.example.yaml).
 	if raw.LogLevel == "" {
 		raw.LogLevel = "info"
-	}
-	if raw.Timeouts.Dial == "" {
-		raw.Timeouts.Dial = "3s"
-	}
-	if raw.Timeouts.Query == "" {
-		raw.Timeouts.Query = "2s"
-	}
-	if raw.Timeouts.Shutdown == "" {
-		raw.Timeouts.Shutdown = "5s"
-	}
-
-	var bl []hostlist.Source
-	if raw.Blocklists != nil {
-		bl = *raw.Blocklists
-	}
-
-	var al []hostlist.Source
-	if raw.Allowlists != nil {
-		al = *raw.Allowlists
-	}
-
-	var dl []hostlist.Source
-	if raw.Decoys != nil {
-		dl = *raw.Decoys
 	}
 
 	br, err := parseBlockResponse(raw.BlockResponse)
@@ -346,27 +314,9 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 
-	// Parse durations.
-	dialDur, err := time.ParseDuration(raw.Timeouts.Dial)
+	timeouts, err := parseTimeouts(raw.Timeouts)
 	if err != nil {
-		return Config{}, &ValidationError{
-			Field:   "timeouts.dial",
-			Message: fmt.Sprintf("invalid duration %q: %v — remediation: use Go duration syntax, e.g. \"3s\"", raw.Timeouts.Dial, err),
-		}
-	}
-	queryDur, err := time.ParseDuration(raw.Timeouts.Query)
-	if err != nil {
-		return Config{}, &ValidationError{
-			Field:   "timeouts.query",
-			Message: fmt.Sprintf("invalid duration %q: %v — remediation: use Go duration syntax, e.g. \"2s\"", raw.Timeouts.Query, err),
-		}
-	}
-	shutdownDur, err := time.ParseDuration(raw.Timeouts.Shutdown)
-	if err != nil {
-		return Config{}, &ValidationError{
-			Field:   "timeouts.shutdown",
-			Message: fmt.Sprintf("invalid duration %q: %v — remediation: use Go duration syntax, e.g. \"5s\"", raw.Timeouts.Shutdown, err),
-		}
+		return Config{}, err
 	}
 
 	cfg := Config{
@@ -374,16 +324,12 @@ func Load(path string) (Config, error) {
 		LogLevel:      raw.LogLevel,
 		LogBuffer:     logBuffer,
 		Upstreams:     raw.Upstreams,
-		Blocklists:    bl,
-		Allowlists:    al,
-		Decoys:        dl,
+		Blocklists:    sourcesOrNil(raw.Blocklists),
+		Allowlists:    sourcesOrNil(raw.Allowlists),
+		Decoys:        sourcesOrNil(raw.Decoys),
 		BlockResponse: br,
-		Timeouts: Timeouts{
-			Dial:     dialDur,
-			Query:    queryDur,
-			Shutdown: shutdownDur,
-		},
-		Model: raw.Model,
+		Timeouts:      timeouts,
+		Model:         raw.Model,
 	}
 
 	if err := cfg.validate(); err != nil {
@@ -395,6 +341,70 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// decodeRaw decodes the YAML in data strictly (KnownFields, so an unknown key
+// fails the decode itself), then rejects null keys, then extra documents.
+func decodeRaw(path string, data []byte) (rawConfig, error) {
+	var raw rawConfig
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&raw); err != nil && !errors.Is(err, io.EOF) {
+		return rawConfig{}, classifyDecodeError(path, err)
+	}
+	if keys := nullKeys(data); len(keys) > 0 {
+		return rawConfig{}, &UnknownKeyError{Path: path, Keys: keys}
+	}
+	if err := rejectExtraDocuments(path, dec); err != nil {
+		return rawConfig{}, err
+	}
+	return raw, nil
+}
+
+// parseTimeouts applies the timeout defaults, then parses dial, query and
+// shutdown in that order.
+func parseTimeouts(raw rawTimeouts) (Timeouts, error) {
+	if raw.Dial == "" {
+		raw.Dial = "3s"
+	}
+	if raw.Query == "" {
+		raw.Query = "2s"
+	}
+	if raw.Shutdown == "" {
+		raw.Shutdown = "5s"
+	}
+
+	dialDur, err := time.ParseDuration(raw.Dial)
+	if err != nil {
+		return Timeouts{}, &ValidationError{
+			Field:   "timeouts.dial",
+			Message: fmt.Sprintf("invalid duration %q: %v — remediation: use Go duration syntax, e.g. \"3s\"", raw.Dial, err),
+		}
+	}
+	queryDur, err := time.ParseDuration(raw.Query)
+	if err != nil {
+		return Timeouts{}, &ValidationError{
+			Field:   "timeouts.query",
+			Message: fmt.Sprintf("invalid duration %q: %v — remediation: use Go duration syntax, e.g. \"2s\"", raw.Query, err),
+		}
+	}
+	shutdownDur, err := time.ParseDuration(raw.Shutdown)
+	if err != nil {
+		return Timeouts{}, &ValidationError{
+			Field:   "timeouts.shutdown",
+			Message: fmt.Sprintf("invalid duration %q: %v — remediation: use Go duration syntax, e.g. \"5s\"", raw.Shutdown, err),
+		}
+	}
+
+	return Timeouts{Dial: dialDur, Query: queryDur, Shutdown: shutdownDur}, nil
+}
+
+// sourcesOrNil returns nil for an omitted list, else the list itself.
+func sourcesOrNil(p *[]hostlist.Source) []hostlist.Source {
+	if p == nil {
+		return nil
+	}
+	return *p
 }
 
 // loadCABundles reads each upstream's ca_bundle PEM file and sets RootCAs.
@@ -500,24 +510,8 @@ func ValidateListen(addr string, allowPortZero bool) (uint16, error) {
 }
 
 func (c Config) validate() error {
-	// listen: required; see ValidateListen for the host:port and port rules.
-	if c.Listen == "" {
-		return &ValidationError{
-			Field:   "listen",
-			Message: "is required — remediation: set to host:port, e.g. \"127.0.0.1:5354\" (see ward.example.yaml)",
-		}
-	}
-	if _, err := ValidateListen(c.Listen, false); err != nil {
-		if errors.As(err, new(*net.AddrError)) {
-			return &ValidationError{
-				Field:   "listen",
-				Message: fmt.Sprintf("must be host:port, got %q: %v — remediation: write it as host:port, e.g. \"127.0.0.1:5354\"", c.Listen, err),
-			}
-		}
-		return &ValidationError{
-			Field:   "listen",
-			Message: fmt.Sprintf("%v — remediation: write the port as plain digits from 1 to 65535, e.g. \"127.0.0.1:5354\"; a kernel-picked port (0) is accepted only by ward serve --listen-addr", err),
-		}
+	if err := validateListenField(c.Listen); err != nil {
+		return err
 	}
 
 	// log_level.
@@ -530,26 +524,8 @@ func (c Config) validate() error {
 		}
 	}
 
-	// upstreams: non-empty, each entry valid.
-	if len(c.Upstreams) == 0 {
-		return &ValidationError{
-			Field:   "upstreams",
-			Message: "at least one upstream is required — remediation: add an entry with address and server_name",
-		}
-	}
-	for i, u := range c.Upstreams {
-		if _, _, err := net.SplitHostPort(u.Address); err != nil {
-			return &ValidationError{
-				Field:   fmt.Sprintf("upstreams[%d].address", i),
-				Message: fmt.Sprintf("must be host:port, got %q: %v — remediation: write it as host:port, e.g. \"9.9.9.9:853\"", u.Address, err),
-			}
-		}
-		if u.ServerName == "" {
-			return &ValidationError{
-				Field:   fmt.Sprintf("upstreams[%d].server_name", i),
-				Message: "must not be empty — remediation: set it to the TLS SNI name of the upstream, e.g. \"dns.quad9.net\"",
-			}
-		}
+	if err := validateUpstreams(c.Upstreams); err != nil {
+		return err
 	}
 
 	// blocklists, allowlists, decoys: optional; if present, ≥1 valid entry.
@@ -582,20 +558,76 @@ func (c Config) validate() error {
 		}
 	}
 
-	// timeouts: all > 0.
-	if c.Timeouts.Dial <= 0 {
+	return validateTimeouts(c.Timeouts)
+}
+
+// validateListenField checks the listen field: required, then the host:port
+// and port rules of ValidateListen.
+func validateListenField(listen string) error {
+	// listen: required; see ValidateListen for the host:port and port rules.
+	if listen == "" {
+		return &ValidationError{
+			Field:   "listen",
+			Message: "is required — remediation: set to host:port, e.g. \"127.0.0.1:5354\" (see ward.example.yaml)",
+		}
+	}
+	if _, err := ValidateListen(listen, false); err != nil {
+		if errors.As(err, new(*net.AddrError)) {
+			return &ValidationError{
+				Field:   "listen",
+				Message: fmt.Sprintf("must be host:port, got %q: %v — remediation: write it as host:port, e.g. \"127.0.0.1:5354\"", listen, err),
+			}
+		}
+		return &ValidationError{
+			Field:   "listen",
+			Message: fmt.Sprintf("%v — remediation: write the port as plain digits from 1 to 65535, e.g. \"127.0.0.1:5354\"; a kernel-picked port (0) is accepted only by ward serve --listen-addr", err),
+		}
+	}
+	return nil
+}
+
+// validateUpstreams checks that upstreams is non-empty and every entry has a
+// host:port address and a server_name.
+func validateUpstreams(ups []Upstream) error {
+	// upstreams: non-empty, each entry valid.
+	if len(ups) == 0 {
+		return &ValidationError{
+			Field:   "upstreams",
+			Message: "at least one upstream is required — remediation: add an entry with address and server_name",
+		}
+	}
+	for i, u := range ups {
+		if _, _, err := net.SplitHostPort(u.Address); err != nil {
+			return &ValidationError{
+				Field:   fmt.Sprintf("upstreams[%d].address", i),
+				Message: fmt.Sprintf("must be host:port, got %q: %v — remediation: write it as host:port, e.g. \"9.9.9.9:853\"", u.Address, err),
+			}
+		}
+		if u.ServerName == "" {
+			return &ValidationError{
+				Field:   fmt.Sprintf("upstreams[%d].server_name", i),
+				Message: "must not be empty — remediation: set it to the TLS SNI name of the upstream, e.g. \"dns.quad9.net\"",
+			}
+		}
+	}
+	return nil
+}
+
+// validateTimeouts checks that all three timeouts are positive.
+func validateTimeouts(t Timeouts) error {
+	if t.Dial <= 0 {
 		return &ValidationError{
 			Field:   "timeouts.dial",
 			Message: "must be > 0 — remediation: use a positive duration, e.g. \"3s\"",
 		}
 	}
-	if c.Timeouts.Query <= 0 {
+	if t.Query <= 0 {
 		return &ValidationError{
 			Field:   "timeouts.query",
 			Message: "must be > 0 — remediation: use a positive duration, e.g. \"2s\"",
 		}
 	}
-	if c.Timeouts.Shutdown <= 0 {
+	if t.Shutdown <= 0 {
 		return &ValidationError{
 			Field:   "timeouts.shutdown",
 			Message: "must be > 0 — remediation: use a positive duration, e.g. \"5s\"",

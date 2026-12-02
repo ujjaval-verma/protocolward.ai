@@ -97,10 +97,6 @@ issues:
     # renaming the function or its receiver drops it and lint fails.
     # Remove an entry when its function is split; never add one. Any other
     # function over 80 lines fails lint.
-    - path: (^|/)config/config\.go$
-      source: '^func (\(c Config\) validate|Load)\('
-      linters:
-        - funlen
     - path: (^|/)dataplane/dataplane\.go$
       source: '^func \(s \*Server\) handleQuery\('
       linters:
