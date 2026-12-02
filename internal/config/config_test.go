@@ -806,8 +806,7 @@ func TestExampleYAML_LogBufferFiguresMatchConfig(t *testing.T) {
 		}
 	}
 	if len(matches) != 1 {
-		t.Fatalf("found %d log_buffer: lines in ward.example.yaml, want exactly 1; "+
-			"this test expects one log_buffer: line in ward.example.yaml", len(matches))
+		t.Fatalf("found %d log_buffer: lines in ward.example.yaml (commented or not), want exactly 1", len(matches))
 	}
 	line := matches[0]
 	const hint = "update ward.example.yaml, and also the same figures in " +
