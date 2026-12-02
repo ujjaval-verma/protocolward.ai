@@ -359,10 +359,20 @@ func checkReport(t *testing.T, rec map[string]any, dropped, total float64) {
 			rec["dropped"], rec["dropped_total"], dropped, total)
 	}
 	rem, _ := rec["remediation"].(string)
-	for _, want := range []string{"log_level: warn", "not recoverable", "burst of queries", "slow or stopped stdout reader"} {
+	for _, want := range []string{"log_level: warn", "not recoverable", "burst of queries", "slow or stopped stdout reader", "log_buffer", "log_dropped", "512 bytes"} {
 		if !strings.Contains(rem, want) {
-			t.Errorf("remediation = %q, want it to contain %q (both causes, the fix, and that lines are not recoverable)", rem, want)
+			t.Errorf("remediation = %q, want it to contain %q (both causes, the fixes, and that lines are not recoverable)", rem, want)
 		}
+	}
+	// The sizing figures are the only numbers allowed. Anything else left
+	// over is a fixed line or query count, which is only right at the
+	// default log_buffer.
+	rest := rem
+	for _, sizing := range []string{"512 bytes", "16MiB", "1MiB"} {
+		rest = strings.ReplaceAll(rest, sizing, "")
+	}
+	if digit := regexp.MustCompile(`\d`).FindString(rest); digit != "" {
+		t.Errorf("remediation = %q, must not carry a fixed line or query count (found digit %q after removing the sizing figures)", rem, digit)
 	}
 }
 
