@@ -635,14 +635,14 @@ func parseLogBuffer(raw string) (int, error) {
 			return 0, formatErr
 		}
 	}
-	n, err := strconv.ParseUint(digits, 10, 32)
+	n, err := strconv.ParseInt(digits, 10, 32)
 	if err != nil {
 		if errors.Is(err, strconv.ErrRange) {
 			return 0, rangeErr
 		}
 		return 0, formatErr
 	}
-	v := int64(n) * unit
+	v := n * unit
 	if v < MinLogBufferBytes || v > MaxLogBufferBytes {
 		return 0, rangeErr
 	}
