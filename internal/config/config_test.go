@@ -789,6 +789,41 @@ func TestLoad_ExampleConfig_ShipsBuiltinDetector(t *testing.T) {
 	}
 }
 
+// The ward.example.yaml log_buffer line spells the default and the accepted
+// range by hand; pin both to the constants so a change cannot leave the most
+// operator-visible copy stale.
+func TestExampleYAML_LogBufferFiguresMatchConfig(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "ward.example.yaml"))
+	if err != nil {
+		t.Fatalf("read ward.example.yaml: %v", err)
+	}
+	var matches []string
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "#"))
+		if strings.HasPrefix(trimmed, "log_buffer:") {
+			matches = append(matches, line)
+		}
+	}
+	if len(matches) != 1 {
+		t.Fatalf("found %d log_buffer: lines in ward.example.yaml, want exactly 1; "+
+			"this test expects one log_buffer: line in ward.example.yaml", len(matches))
+	}
+	line := matches[0]
+	const hint = "update ward.example.yaml, and also the same figures in " +
+		"docs/engineering/architecture.md (the async log writer paragraph) and " +
+		"the internal/config row of docs/engineering/testing.md"
+	wantValue := `log_buffer: "` + config.FormatLogBuffer(config.DefaultLogBufferBytes) + `"`
+	if !strings.Contains(line, wantValue) {
+		t.Errorf("ward.example.yaml line %q lacks the example value %q; %s", line, wantValue, hint)
+	}
+	wantRange := ", " + config.FormatLogBuffer(config.MinLogBufferBytes) + "-" +
+		config.FormatLogBuffer(config.MaxLogBufferBytes) + " ("
+	if !strings.Contains(line, wantRange) {
+		t.Errorf("ward.example.yaml line %q lacks the range %q; %s", line, wantRange, hint)
+	}
+}
+
 func TestExport_OmitsDecoys(t *testing.T) {
 	p := writeFile(t, "decoys.txt", "0.0.0.0 leak-sentinel.test\n")
 	y := `listen: "127.0.0.1:5354"
