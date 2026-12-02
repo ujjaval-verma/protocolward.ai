@@ -74,7 +74,14 @@ When the fast path forwards a name, `dataplane.classifyAsync` asks a classifier 
 4. Blocklist match: answer with the configured block response and emit `policy: blocked` with list and rule.
 5. Otherwise forward upstream over DoT. If a classifier is configured, classify asynchronously; with the built-in detector, a non-benign result is recorded as a dashboard flag with its score and reasons. The answer is never delayed or changed by the verdict in the beta.
 
-Log lines are written to stdout by a background goroutine (`obs.AsyncWriter`), so a query never waits on stdout, even when the process reading it stops. A full queue (1 MiB) drops new lines, counts them and reports them in an ERROR `log: lines dropped` line; WARN and ERROR lines have 256 KiB of extra reserved room. The queue fills when the reader is slow or stopped, and also when a burst of queries (more than about 4,000 log lines at once) is logged before the writer goroutine gets a turn, so a large enough burst drops lines even with a healthy reader. `ward serve` flushes the queue before it exits.
+Log lines are written to stdout by a background goroutine (`obs.AsyncWriter`), so a query never waits on stdout, even when the process reading it stops. A full queue drops new lines, counts them and reports them in an ERROR `log: lines dropped` line. The queue is 1 MiB by default, set by `log_buffer` in ward.yaml (256KiB to 16MiB), and WARN and ERROR lines have a quarter of it again as reserved room. The queue fills when the reader is slow or stopped, and also when a burst of queries is logged before the writer goroutine gets a turn, so a large enough burst drops lines even with a healthy reader. Sizing rule: a burst of N queries needs about N x 512 bytes of `log_buffer`, so 1MiB covers about 2,000 queries at once and 4MiB about 8,000. Peak memory under a full backlog is about 3 x `log_buffer`, kept until ward restarts. `ward serve` flushes the queue before it exits.
+
+The running total of dropped lines is `log_dropped` on `/healthz`. It is a counter, not a health signal: `status` stays `ok`. It should stay 0. If it grows:
+
+1. Find the ERROR `log: lines dropped` line from that time. Its `dropped_total` matches.
+2. If the drops came in a burst of queries (a flood, a misbehaving client), raise `log_buffer` using the sizing rule, or set `log_level: warn` to stop the per-query info lines.
+3. If it grows steadily without bursts, the process reading ward's stdout (journald, docker, a pipe) is slow or stopped. Check it.
+4. Dropped lines are not recoverable. The dashboard keeps only the most recent decisions.
 
 ## Known limits (public beta)
 
