@@ -1539,7 +1539,7 @@ func TestDropReport_NamesConfigLogBufferLimits(t *testing.T) {
 	}
 	want := "(default " + config.FormatLogBuffer(config.DefaultLogBufferBytes) + ", maximum " + config.FormatLogBuffer(config.MaxLogBufferBytes) + ")"
 	if !strings.Contains(remediations[0], want) {
-		t.Errorf("remediation = %q, want it to contain %q; update dropRemediation in internal/obs/async.go and the sizing figures checkReport strips in internal/obs/async_test.go", remediations[0], want)
+		t.Errorf("remediation = %q, want it to contain %q; update dropRemediation in internal/obs/async.go, the sizing figures checkReport strips in internal/obs/async_test.go, and the log_buffer figures in ward.example.yaml and docs/engineering/architecture.md", remediations[0], want)
 	}
 }
 
