@@ -329,26 +329,35 @@ func newServeClassifier(ctx context.Context, cfg config.Config) (c dataplane.Slo
 	return c, closeFn, false
 }
 
+// dashboardOptions builds the /healthz sources from srv, whether the model
+// failed to start, and the log writer's dropped-lines count. It does not
+// set Flags. A nil srv is safe until a source is called.
+func dashboardOptions(srv *dataplane.Server, modelStartFailed bool, logDropped func() uint64) web.Options {
+	return web.Options{
+		ClassifyDropped: srv.ClassifyDropped,
+		DNSAddr:         srv.Addr,
+		LogDropped:      logDropped,
+		Classifier: func() string {
+			// A model that failed to start leaves classification off until
+			// ward restarts: report unavailable, not none. Checked first.
+			if modelStartFailed {
+				return dataplane.ClassifierStateUnavailable
+			}
+			return srv.ClassifierState()
+		},
+	}
+}
+
 // startDashboard builds the dashboard handler, binds addr with listen (nil
 // means dashListen), serves in a goroutine and logs dashboard: ready with the
 // bound address. On a bind failure it prints the startup error and returns a
 // *serveError (Code 1).
-func startDashboard(addr string, listen func(string) (net.Listener, error), store *web.Store, flags *web.FlagLog, srv *dataplane.Server, modelStartFailed bool) (*http.Server, error) {
+func startDashboard(addr string, listen func(string) (net.Listener, error), store *web.Store, flags *web.FlagLog, srv *dataplane.Server, modelStartFailed bool, logDropped func() uint64) (*http.Server, error) {
+	opts := dashboardOptions(srv, modelStartFailed, logDropped)
+	opts.Flags = flags
 	dashSrv := &http.Server{
-		Addr: addr,
-		Handler: web.HandlerWithOptions(store, web.Options{
-			Flags:           flags,
-			ClassifyDropped: srv.ClassifyDropped,
-			DNSAddr:         srv.Addr,
-			Classifier: func() string {
-				// A model that failed to start leaves classification off until
-				// ward restarts: report unavailable, not none. Checked first.
-				if modelStartFailed {
-					return dataplane.ClassifierStateUnavailable
-				}
-				return srv.ClassifierState()
-			},
-		}),
+		Addr:              addr,
+		Handler:           web.HandlerWithOptions(store, opts),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	if listen == nil {
@@ -600,16 +609,30 @@ const forcedExitFlushBudget = 100 * time.Millisecond
 // reports a failure on stderr, never through slog: stdout is the stuck
 // thing. serveRun defers it first, so it runs after the hatch is disarmed:
 // a signal during a stalled final flush is ignored for up to logFlushBudget.
-func installServeLogger(ctx context.Context, level string) func(budget time.Duration) {
-	aw := obs.NewAsyncWriter(os.Stdout, obs.DefaultAsyncBufferBytes, obs.DefaultAsyncReserveBytes)
+// bufBytes is the queue bound (config.Config.LogBuffer). The second return
+// value is the writer's running count of dropped lines, for /healthz
+// log_dropped.
+func installServeLogger(ctx context.Context, level string, bufBytes int) (func(budget time.Duration), func() uint64) {
+	aw := newServeLogWriter(os.Stdout, bufBytes)
 	slog.SetDefault(obs.NewLogger(level, aw))
-	return func(budget time.Duration) {
+	flush := func(budget time.Duration) {
 		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
 		defer cancel()
 		if err := aw.Close(flushCtx); err != nil {
 			fmt.Fprintln(os.Stderr, "ward serve: "+err.Error())
 		}
 	}
+	return flush, aw.Dropped
+}
+
+// newServeLogWriter returns the async log writer for out, with a queue of
+// bufBytes (ward.yaml log_buffer) and a WARN/ERROR reserve of a quarter of
+// it. A bufBytes <= 0 means config.DefaultLogBufferBytes.
+func newServeLogWriter(out io.Writer, bufBytes int) *obs.AsyncWriter {
+	if bufBytes <= 0 {
+		bufBytes = config.DefaultLogBufferBytes
+	}
+	return obs.NewAsyncWriter(out, bufBytes, bufBytes/4)
 }
 
 // flushBeforeExit wraps the hatch's exit function: it flushes the log for at
@@ -634,8 +657,9 @@ func serveRun(ctx context.Context, opts serveOpts) error {
 	}
 
 	// ── Step 3: Bootstrap structured logging ─────────────────────────────────
-	flushLog := installServeLogger(ctx, cfg.LogLevel)
+	flushLog, logDropped := installServeLogger(ctx, cfg.LogLevel, cfg.LogBuffer)
 	defer flushLog(logFlushBudget) // registered first, so it runs last
+	_ = logDropped                 // wired into the dashboard next
 
 	// ── Step 3b: Dashboard flag (format and loopback) ────────────────────────
 	// Loopback-only bind is load-bearing per invariant 4 corollary
@@ -699,7 +723,7 @@ func serveRun(ctx context.Context, opts serveOpts) error {
 	// answer. /healthz reads the DNS address from the server on each request; it
 	// stays "" until Serve announces readiness. NewServer binds nothing, so a
 	// listen failure here needs no dataplane cleanup.
-	dashSrv, err := startDashboard(dashAddr, opts.listenDash, dashStore, flagLog, srv, modelStartFailed)
+	dashSrv, err := startDashboard(dashAddr, opts.listenDash, dashStore, flagLog, srv, modelStartFailed, logDropped)
 	if err != nil {
 		return err
 	}
