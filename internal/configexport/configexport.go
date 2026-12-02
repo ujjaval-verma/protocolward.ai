@@ -55,8 +55,11 @@ type Timeouts struct {
 
 // Document is the full export. Field order is YAML key order.
 type Document struct {
-	Listen        string            `yaml:"listen"`
-	LogLevel      string            `yaml:"log_level"`
+	Listen   string `yaml:"listen"`
+	LogLevel string `yaml:"log_level"`
+	// LogBuffer is a size string such as "4MiB"; the caller leaves it
+	// empty at the default.
+	LogBuffer     string            `yaml:"log_buffer,omitempty"`
 	Upstreams     []Upstream        `yaml:"upstreams"`
 	Blocklists    []hostlist.Source `yaml:"blocklists,omitempty"`
 	Allowlists    []hostlist.Source `yaml:"allowlists,omitempty"`

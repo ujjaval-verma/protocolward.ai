@@ -134,7 +134,7 @@ func TestUnknownKey_String(t *testing.T) {
 }
 
 var validBySection = map[string][]string{
-	"":                                   {"listen", "log_level", "upstreams", "blocklists", "allowlists", "decoys", "block_response", "timeouts", "model"},
+	"":                                   {"listen", "log_level", "log_buffer", "upstreams", "blocklists", "allowlists", "decoys", "block_response", "timeouts", "model"},
 	"upstreams[]":                        {"address", "server_name", "ca_bundle"},
 	"blocklists[]/allowlists[]/decoys[]": {"id", "path"},
 	"timeouts":                           {"dial", "query", "shutdown"},

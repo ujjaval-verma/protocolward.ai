@@ -25,7 +25,9 @@ import (
 
 	"github.com/miekg/dns"
 
+	"protocolward.ai/ward/internal/config"
 	"protocolward.ai/ward/internal/dataplane"
+	"protocolward.ai/ward/internal/obs"
 	"protocolward.ai/ward/pkg/detect"
 	pmodel "protocolward.ai/ward/pkg/model"
 	"protocolward.ai/ward/pkg/schema"
@@ -1369,4 +1371,223 @@ func httpGet(t *testing.T, url string) (*http.Response, error) {
 		return nil, err
 	}
 	return http.DefaultClient.Do(req)
+}
+
+// blockingWriter blocks its first Write until release is closed, signalling
+// entered when that Write starts. Later Writes pass through into buf.
+type blockingWriter struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+	mu      sync.Mutex
+	buf     bytes.Buffer
+}
+
+func newBlockingWriter() *blockingWriter {
+	return &blockingWriter{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (w *blockingWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() {
+		close(w.entered)
+		<-w.release
+	})
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Write(p)
+}
+
+// rawLine builds a JSON log line of exactly n bytes at the given level.
+func rawLine(level string, n int) []byte {
+	head := `{"time":"2026-01-01T00:00:00Z","level":"` + level + `","msg":"`
+	const tail = "\"}\n"
+	return []byte(head + strings.Repeat("x", n-len(head)-len(tail)) + tail)
+}
+
+func TestNewServeLogWriter_SizesQueueAndReserve(t *testing.T) {
+	queueLines := func(t *testing.T, aw *obs.AsyncWriter, level string, count int) {
+		t.Helper()
+		line := rawLine(level, 1024)
+		for range count {
+			if n, err := aw.Write(line); n != len(line) || err != nil {
+				t.Fatalf("Write = (%d, %v)", n, err)
+			}
+		}
+	}
+	closeAW := func(t *testing.T, bw *blockingWriter, aw *obs.AsyncWriter) {
+		t.Helper()
+		close(bw.release)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := aw.Close(ctx); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	}
+	hold := func(t *testing.T, bw *blockingWriter, aw *obs.AsyncWriter) {
+		t.Helper()
+		if _, err := aw.Write(rawLine("INFO", 64)); err != nil {
+			t.Fatalf("Write A: %v", err)
+		}
+		select {
+		case <-bw.entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the output's Write was not called")
+		}
+	}
+
+	t.Run("256KiB", func(t *testing.T) {
+		bw := newBlockingWriter()
+		aw := newServeLogWriter(bw, 256<<10)
+		hold(t, bw, aw)
+		queueLines(t, aw, "INFO", 256)
+		if d := aw.Dropped(); d != 0 {
+			t.Fatalf("after 256 INFO lines Dropped() = %d, want 0", d)
+		}
+		queueLines(t, aw, "INFO", 1)
+		if d := aw.Dropped(); d != 1 {
+			t.Fatalf("after the 257th INFO line Dropped() = %d, want 1", d)
+		}
+		queueLines(t, aw, "WARN", 64)
+		if d := aw.Dropped(); d != 1 {
+			t.Fatalf("after 64 WARN lines Dropped() = %d, want 1 (reserve is a quarter)", d)
+		}
+		queueLines(t, aw, "WARN", 1)
+		if d := aw.Dropped(); d != 2 {
+			t.Fatalf("after the 65th WARN line Dropped() = %d, want 2", d)
+		}
+		closeAW(t, bw, aw)
+	})
+
+	t.Run("zero falls back to the default", func(t *testing.T) {
+		bw := newBlockingWriter()
+		aw := newServeLogWriter(bw, 0)
+		hold(t, bw, aw)
+		queueLines(t, aw, "INFO", 1024)
+		if d := aw.Dropped(); d != 0 {
+			t.Fatalf("after 1024 INFO lines Dropped() = %d, want 0", d)
+		}
+		queueLines(t, aw, "INFO", 1)
+		if d := aw.Dropped(); d != 1 {
+			t.Fatalf("after one more INFO line Dropped() = %d, want 1", d)
+		}
+		closeAW(t, bw, aw)
+	})
+}
+
+// TestLogBufferDefault_MatchesObsDefaults keeps config and obs from drifting.
+func TestLogBufferDefault_MatchesObsDefaults(t *testing.T) {
+	if config.DefaultLogBufferBytes != obs.DefaultAsyncBufferBytes {
+		t.Errorf("config.DefaultLogBufferBytes = %d, obs.DefaultAsyncBufferBytes = %d", config.DefaultLogBufferBytes, obs.DefaultAsyncBufferBytes)
+	}
+	if config.DefaultLogBufferBytes/4 != obs.DefaultAsyncReserveBytes {
+		t.Errorf("config.DefaultLogBufferBytes/4 = %d, obs.DefaultAsyncReserveBytes = %d", config.DefaultLogBufferBytes/4, obs.DefaultAsyncReserveBytes)
+	}
+}
+
+func TestDashboardOptions_PassesLogDropped(t *testing.T) {
+	opts := dashboardOptions(nil, false, func() uint64 { return 7 })
+	if opts.LogDropped == nil {
+		t.Fatal("LogDropped not wired")
+	}
+	if got := opts.LogDropped(); got != 7 {
+		t.Errorf("LogDropped() = %d, want 7", got)
+	}
+}
+
+func TestServe_Healthz_ReportsLogDropped(t *testing.T) {
+	body := serveHealthz(t, "", nil)
+	if v, ok := body["log_dropped"]; !ok || v != float64(0) {
+		t.Errorf("log_dropped = %v (present %v), want 0", v, ok)
+	}
+	body = serveHealthz(t, "log_buffer: \"4MiB\"\n", nil)
+	if body["status"] != "ok" {
+		t.Errorf("status = %v, want ok", body["status"])
+	}
+	if _, ok := body["log_dropped"]; !ok {
+		t.Error("log_dropped missing with log_buffer set")
+	}
+}
+
+func TestServe_LogBufferAndLogDropped_Wired(t *testing.T) {
+	bw := newBlockingWriter()
+	var (
+		mu       sync.Mutex
+		gotBytes int
+		aw       *obs.AsyncWriter
+	)
+	w := startInProcWard(t, "log_buffer: \"4MiB\"\n", serveOpts{
+		newLogWriter: func(_ io.Writer, bufBytes int) *obs.AsyncWriter {
+			mu.Lock()
+			defer mu.Unlock()
+			gotBytes = bufBytes
+			aw = newServeLogWriter(bw, bufBytes)
+			return aw
+		},
+	})
+	// Registered after startInProcWard's cleanup, so it runs before stop and
+	// the final flush is not stuck behind the held output.
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(bw.release)
+		}
+	}
+	defer w.stop(t)
+	defer release()
+
+	mu.Lock()
+	gb, held := gotBytes, aw
+	mu.Unlock()
+	if gb != 4<<20 {
+		t.Fatalf("log writer built with %d bytes, want %d (log_buffer: 4MiB)", gb, 4<<20)
+	}
+	select {
+	case <-bw.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held output was never written to")
+	}
+	// The output is held, so the queue only grows: a line longer than the
+	// bound cannot fit, and each one is dropped.
+	huge := rawLine("INFO", 5<<20)
+	for range 2 {
+		if _, err := held.Write(huge); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	want := held.Dropped()
+	if want < 1 {
+		t.Fatalf("Dropped() = %d after oversized lines, want >= 1", want)
+	}
+	body := serveHealthzAt(t, w.dashAddr, func(b map[string]any) bool {
+		v, _ := b["log_dropped"].(float64)
+		return v >= float64(want)
+	})
+	if v, _ := body["log_dropped"].(float64); v < float64(want) || v < 1 {
+		t.Errorf("/healthz log_dropped = %v, want >= %d (the held writer's Dropped())", body["log_dropped"], want)
+	}
+}
+
+// serveHealthzAt polls /healthz at dashAddr until until(body) or 5 s, and
+// returns the last body.
+func serveHealthzAt(t *testing.T, dashAddr string, until func(map[string]any) bool) map[string]any {
+	t.Helper()
+	var got map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if resp, err := httpGet(t, "http://"+dashAddr+"/healthz"); err == nil {
+			var body map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&body)
+			resp.Body.Close()
+			got = body
+			if until(body) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got == nil {
+		t.Fatal("/healthz did not answer within 5s")
+	}
+	return got
 }

@@ -824,6 +824,7 @@ decoys:
 func TestExport_RoundTrip_PreservesNonDecoyFields(t *testing.T) {
 	y := `listen: "127.0.0.1:5354"
 log_level: "debug"
+log_buffer: "2048KiB"
 upstreams:
   - address: "9.9.9.9:853"
     server_name: "dns.quad9.net"
@@ -855,6 +856,9 @@ block_response:
 	}
 	if reloaded.LogLevel != orig.LogLevel {
 		t.Errorf("log_level: got %q want %q", reloaded.LogLevel, orig.LogLevel)
+	}
+	if reloaded.LogBuffer != orig.LogBuffer {
+		t.Errorf("log_buffer: got %d want %d", reloaded.LogBuffer, orig.LogBuffer)
 	}
 	if reloaded.Timeouts.Dial != orig.Timeouts.Dial {
 		t.Errorf("dial: got %v want %v", reloaded.Timeouts.Dial, orig.Timeouts.Dial)
@@ -1035,4 +1039,108 @@ func TestValidateListen(t *testing.T) {
 			t.Fatalf("err = %v, want %q", err, portErr(long[:64]+"…", 0))
 		}
 	})
+}
+
+// withLogBuffer returns baseYAML plus one log_buffer line (raw is the YAML
+// scalar, quoted or not, exactly as written).
+func withLogBuffer(raw string) string {
+	return baseYAML() + "log_buffer: " + raw + "\n"
+}
+
+func TestLoad_LogBuffer_Accepts(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+		want int
+	}{
+		{"omitted", baseYAML(), 1048576},
+		{"empty", withLogBuffer(`""`), 1048576},
+		{"lower edge", withLogBuffer(`"256KiB"`), 262144},
+		{"upper edge", withLogBuffer(`"16MiB"`), 16777216},
+		{"4MiB", withLogBuffer(`"4MiB"`), 4194304},
+		{"1536KiB", withLogBuffer(`"1536KiB"`), 1572864},
+		{"unquoted", withLogBuffer(`4MiB`), 4194304},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := mustLoadYAMLString(t, tc.yaml)
+			if cfg.LogBuffer != tc.want {
+				t.Errorf("LogBuffer = %d, want %d", cfg.LogBuffer, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoad_LogBuffer_Rejects(t *testing.T) {
+	const (
+		fmtMsg = `must be a whole number of KiB or MiB, got %q — remediation: write log_buffer as digits followed by KiB or MiB, e.g. "4MiB", or omit it to use 1MiB`
+		rngMsg = `must be from 256KiB to 16MiB, got %q — remediation: set log_buffer between 256KiB and 16MiB, e.g. "4MiB", or omit it to use 1MiB; to cut log volume instead, set log_level: warn`
+	)
+	cases := []struct {
+		raw   string // YAML scalar as written
+		value string // the value Load sees
+		msg   string
+	}{
+		{`1024`, "1024", fmtMsg},
+		{`"1MB"`, "1MB", fmtMsg},
+		{`"4mib"`, "4mib", fmtMsg},
+		{`"1.5MiB"`, "1.5MiB", fmtMsg},
+		{`"-1MiB"`, "-1MiB", fmtMsg},
+		{`"4 MiB"`, "4 MiB", fmtMsg},
+		{`"MiB"`, "MiB", fmtMsg},
+		{`"true"`, "true", fmtMsg},
+		{`"255KiB"`, "255KiB", rngMsg},
+		{`"0KiB"`, "0KiB", rngMsg},
+		{`"17MiB"`, "17MiB", rngMsg},
+		{`"16385KiB"`, "16385KiB", rngMsg},
+		{`"99999999999MiB"`, "99999999999MiB", rngMsg},
+	}
+	for _, tc := range cases {
+		t.Run(tc.raw, func(t *testing.T) {
+			_, err := loadYAMLString(t, withLogBuffer(tc.raw))
+			var ve *config.ValidationError
+			if !errors.As(err, &ve) {
+				t.Fatalf("err = %v (%T), want *ValidationError", err, err)
+			}
+			if ve.Field != "log_buffer" {
+				t.Errorf("Field = %q, want log_buffer", ve.Field)
+			}
+			if want := fmt.Sprintf(tc.msg, tc.value); ve.Message != want {
+				t.Errorf("Message = %q, want %q", ve.Message, want)
+			}
+		})
+	}
+}
+
+func TestExport_LogBuffer_CanonicalAndOmittedAtDefault(t *testing.T) {
+	export := func(t *testing.T, cfg config.Config) string {
+		t.Helper()
+		out, err := config.Export(cfg)
+		if err != nil {
+			t.Fatalf("Export: %v", err)
+		}
+		return string(out)
+	}
+	if s := export(t, mustLoadYAMLString(t, baseYAML())); strings.Contains(s, "log_buffer:") {
+		t.Errorf("default exported a log_buffer key:\n%s", s)
+	}
+	if s := export(t, mustLoadYAMLString(t, withLogBuffer(`"2048KiB"`))); !strings.Contains(s, "\nlog_buffer: 2MiB\n") {
+		t.Errorf("2048KiB not exported as 2MiB:\n%s", s)
+	}
+	if s := export(t, mustLoadYAMLString(t, withLogBuffer(`"1536KiB"`))); !strings.Contains(s, "\nlog_buffer: 1536KiB\n") {
+		t.Errorf("1536KiB not exported as 1536KiB:\n%s", s)
+	}
+	zero := mustLoadYAMLString(t, baseYAML())
+	zero.LogBuffer = 0
+	if s := export(t, zero); strings.Contains(s, "log_buffer:") {
+		t.Errorf("LogBuffer 0 exported a log_buffer key:\n%s", s)
+	}
+	// Values Load would reject or not round-trip are omitted, not written.
+	for _, bad := range []int{1000, 1500, 256<<10 - 1024, 64 << 20, -1024} {
+		c := mustLoadYAMLString(t, baseYAML())
+		c.LogBuffer = bad
+		if s := export(t, c); strings.Contains(s, "log_buffer:") {
+			t.Errorf("LogBuffer %d exported a log_buffer key:\n%s", bad, s)
+		}
+	}
 }

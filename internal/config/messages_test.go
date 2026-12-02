@@ -166,6 +166,14 @@ func TestLoad_ValidationErrors_NameRemediation(t *testing.T) {
 			`must be one of debug|info|warn|error, got "loud" — remediation: set log_level to debug, info, warn or error, or omit it to use info`,
 		},
 		{
+			"log_buffer/format", swap(`log_level: "info"`, "log_level: \"info\"\nlog_buffer: \"1MB\""), "log_buffer",
+			`must be a whole number of KiB or MiB, got "1MB" — remediation: write log_buffer as digits followed by KiB or MiB, e.g. "4MiB", or omit it to use 1MiB`,
+		},
+		{
+			"log_buffer/range", swap(`log_level: "info"`, "log_level: \"info\"\nlog_buffer: \"17MiB\""), "log_buffer",
+			`must be from 256KiB to 16MiB, got "17MiB" — remediation: set log_buffer between 256KiB and 16MiB, e.g. "4MiB", or omit it to use 1MiB; to cut log volume instead, set log_level: warn`,
+		},
+		{
 			"upstreams/empty", swap("upstreams:\n  - address: \"9.9.9.9:853\"\n    server_name: \"dns.quad9.net\"\n", "upstreams: []\n"), "upstreams",
 			`at least one upstream is required — remediation: add an entry with address and server_name`,
 		},

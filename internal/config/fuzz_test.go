@@ -129,6 +129,7 @@ func FuzzLoad(f *testing.F) {
 	for _, s := range []string{
 		"listen: \"127.0.0.1:5353\"\nupstreams:\n  - address: \"1.1.1.1:853\"\n    server_name: one.one.one.one\n",
 		"listen: \"127.0.0.1:5353\"\nlog_level: loud\nupstreams:\n  - address: \"1.1.1.1:853\"\n    server_name: one.one.one.one\n",
+		"listen: \"127.0.0.1:5353\"\nlog_buffer: \"1536KiB\"\nupstreams:\n  - address: \"1.1.1.1:853\"\n    server_name: one.one.one.one\n",
 		"listen: \"127.0.0.1:5353\"\nbogus_key: 1\n",
 		"listen: \"127.0.0.1:5353\"\n---\nlisten: \"127.0.0.1:5354\"\n",
 		"listen: \"127.0.0.1:5353\"\ntimeouts:\n  dial: soon\n",

@@ -591,3 +591,40 @@ func httpPost(t *testing.T, url, contentType string, body io.Reader) (*http.Resp
 	req.Header.Set("Content-Type", contentType)
 	return http.DefaultClient.Do(req)
 }
+
+func healthzBody(t *testing.T, opts web.Options) map[string]any {
+	t.Helper()
+	srv := httptest.NewServer(web.HandlerWithOptions(web.NewStore(), opts))
+	defer srv.Close()
+	resp, err := httpGet(t, srv.URL+"/healthz")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	return body
+}
+
+func TestHandler_Healthz_LogDropped_DefaultsToZero(t *testing.T) {
+	body := healthzBody(t, web.Options{})
+	v, ok := body["log_dropped"]
+	if !ok {
+		t.Fatal("log_dropped field missing")
+	}
+	if v != float64(0) {
+		t.Errorf("log_dropped: got %v, want 0", v)
+	}
+}
+
+func TestHandler_Healthz_LogDropped_ReportsSourceStatusStaysOK(t *testing.T) {
+	body := healthzBody(t, web.Options{LogDropped: func() uint64 { return 42 }})
+	if body["log_dropped"] != float64(42) {
+		t.Errorf("log_dropped: got %v, want 42", body["log_dropped"])
+	}
+	if body["status"] != "ok" {
+		t.Errorf("status: got %v, want ok", body["status"])
+	}
+}

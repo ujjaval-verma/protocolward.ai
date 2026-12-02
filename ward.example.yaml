@@ -1,6 +1,9 @@
 # Unknown keys are rejected at load: a typo (e.g. "blocklist:" for "blocklists:") fails with the key and line instead of being ignored.
 listen: "127.0.0.1:5354"        # unprivileged dev default (5353 collides with mDNS / Bonjour on macOS); use ":53" with CAP_NET_BIND_SERVICE / launchd for prod
 log_level: "info"                # debug|info|warn|error
+# log_buffer: "1MiB"             # log queue before stdout, 256KiB-16MiB (KiB or MiB). A burst of N queries
+#                                # needs about N x 512 bytes (1MiB ~ 2,000 at once; 4MiB ~ 8,000). Peak memory
+#                                # about 3x, kept until restart. Drops: GET /healthz on the dashboard, log_dropped.
 
 upstreams:
   - address: "9.9.9.9:853"
