@@ -622,6 +622,9 @@ func TestAsyncWriter_OneP_BurstOf1000ParkedGoroutinesDropsNothing(t *testing.T) 
 	prev := runtime.GOMAXPROCS(1)
 	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
 	const n = 1000
+	var rec bytes.Buffer
+	logQueryRecord(obs.NewLogger("info", &rec))
+	queued := 2 * n * rec.Len() // bytes the burst queues, against the bound
 	for burst := range 3 {
 		g := newGatedWriter(t)
 		aw := obs.NewAsyncWriter(g, obs.DefaultAsyncBufferBytes, obs.DefaultAsyncReserveBytes)
@@ -632,7 +635,7 @@ func TestAsyncWriter_OneP_BurstOf1000ParkedGoroutinesDropsNothing(t *testing.T) 
 
 		runParkedBurst(logger, n)
 		if d := aw.Dropped(); d != 0 {
-			t.Errorf("burst %d: Dropped() = %d, want 0 (output so far: %d bytes)", burst, d, len(g.String()))
+			t.Errorf("burst %d: Dropped() = %d, want 0 (burst queues about %d bytes against a bound of %d)", burst, d, queued, obs.DefaultAsyncBufferBytes)
 		}
 		g.releaseAll()
 		if err := closeWithin(t, aw, waitLimit); err != nil {

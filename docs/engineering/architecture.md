@@ -78,7 +78,7 @@ Log lines are written to stdout by a background goroutine (`obs.AsyncWriter`), s
 
 The running total of dropped lines is `log_dropped` on `/healthz`. It is a counter, not a health signal: `status` stays `ok`. It should stay 0. If it grows:
 
-1. Find the ERROR `log: lines dropped` line from that time. Its `dropped_total` matches.
+1. The ERROR `log: lines dropped` lines on stdout give `dropped` per burst and `dropped_total`, the total when each was written. If stdout itself is stalled, those lines appear only once the reader resumes, so `/healthz` is the signal to trust.
 2. If the drops came in a burst of queries (a flood, a misbehaving client), raise `log_buffer` using the sizing rule, or set `log_level: warn` to stop the per-query info lines.
 3. If it grows steadily without bursts, the process reading ward's stdout (journald, docker, a pipe) is slow or stopped. Check it.
 4. Dropped lines are not recoverable. The dashboard keeps only the most recent decisions.

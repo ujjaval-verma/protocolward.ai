@@ -197,7 +197,10 @@ func Export(c Config) ([]byte, error) {
 			Shutdown: c.Timeouts.Shutdown.String(),
 		},
 	}
-	if c.LogBuffer > 0 && c.LogBuffer != DefaultLogBufferBytes {
+	// Write log_buffer only for a value Load accepts and round-trips: whole
+	// KiB, in range, and not the default. Anything else is omitted.
+	if c.LogBuffer != DefaultLogBufferBytes && c.LogBuffer >= MinLogBufferBytes &&
+		c.LogBuffer <= MaxLogBufferBytes && c.LogBuffer%1024 == 0 {
 		doc.LogBuffer = formatLogBuffer(c.LogBuffer)
 	}
 	// block_response is omitted entirely when it equals the address-mode
@@ -609,13 +612,14 @@ func parseLogBuffer(raw string) (int, error) {
 		return DefaultLogBufferBytes, nil
 	}
 	echo := truncateEcho(raw, 64)
+	minStr, maxStr, defStr := formatLogBuffer(MinLogBufferBytes), formatLogBuffer(MaxLogBufferBytes), formatLogBuffer(DefaultLogBufferBytes)
 	formatErr := &ValidationError{
 		Field:   "log_buffer",
-		Message: fmt.Sprintf("must be a whole number of KiB or MiB, got %q — remediation: write log_buffer as digits followed by KiB or MiB, e.g. \"4MiB\", or omit it to use 1MiB", echo),
+		Message: fmt.Sprintf("must be a whole number of KiB or MiB, got %q — remediation: write log_buffer as digits followed by KiB or MiB, e.g. \"4MiB\", or omit it to use %s", echo, defStr),
 	}
 	rangeErr := &ValidationError{
 		Field:   "log_buffer",
-		Message: fmt.Sprintf("must be from 256KiB to 16MiB, got %q — remediation: set log_buffer between 256KiB and 16MiB, e.g. \"4MiB\", or omit it to use 1MiB; to cut log volume instead, set log_level: warn", echo),
+		Message: fmt.Sprintf("must be from %s to %s, got %q — remediation: set log_buffer between %s and %s, e.g. \"4MiB\", or omit it to use %s; to cut log volume instead, set log_level: warn", minStr, maxStr, echo, minStr, maxStr, defStr),
 	}
 	var digits string
 	var unit int64

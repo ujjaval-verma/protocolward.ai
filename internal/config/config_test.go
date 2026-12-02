@@ -1135,4 +1135,12 @@ func TestExport_LogBuffer_CanonicalAndOmittedAtDefault(t *testing.T) {
 	if s := export(t, zero); strings.Contains(s, "log_buffer:") {
 		t.Errorf("LogBuffer 0 exported a log_buffer key:\n%s", s)
 	}
+	// Values Load would reject or not round-trip are omitted, not written.
+	for _, bad := range []int{1000, 1500, 256<<10 - 1024, 64 << 20, -1024} {
+		c := mustLoadYAMLString(t, baseYAML())
+		c.LogBuffer = bad
+		if s := export(t, c); strings.Contains(s, "log_buffer:") {
+			t.Errorf("LogBuffer %d exported a log_buffer key:\n%s", bad, s)
+		}
+	}
 }
