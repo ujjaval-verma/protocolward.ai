@@ -115,6 +115,10 @@ type healthzResponse struct {
 	// ClassifyDropped is the running count of classifications that did not
 	// run. A counter, not a health signal: Status stays ok.
 	ClassifyDropped uint64 `json:"classify_dropped"`
+	// LogDropped is the number of lines the async stdout log writer dropped
+	// since start. A counter, not a health signal: Status stays ok. A count,
+	// not flow data (invariant 4).
+	LogDropped uint64 `json:"log_dropped"`
 	// Classifier is "none", "ok" or "unavailable"; see Options.Classifier.
 	// Status stays ok whatever it says.
 	Classifier string `json:"classifier"`
@@ -155,6 +159,14 @@ type Options struct {
 	// not an interface or a type from internal/dataplane, because
 	// internal/web must not import internal/dataplane.
 	ClassifyDropped func() uint64
+	// LogDropped reports the number of log lines the async stdout writer
+	// dropped since start, for /healthz log_dropped. nil reports 0. A func,
+	// so internal/web does not import internal/obs. It must not block
+	// (obs.AsyncWriter.Dropped is an atomic load). It should stay 0. If it
+	// grows: for bursts of queries, raise log_buffer in ward.yaml or set
+	// log_level: warn; if it grows steadily, check the process reading
+	// ward's stdout. Dropped lines are not recoverable.
+	LogDropped func() uint64
 	// Classifier reports the slow-path classifier's state for /healthz
 	// classifier: "none" (not configured), "ok", or "unavailable" (the
 	// model failed to start or was reported unavailable; classification is
@@ -172,7 +184,7 @@ type Options struct {
 
 // HandlerWithOptions returns an http.Handler exposing the dashboard surface:
 //   - GET /        — server-rendered HTML dashboard (flags panel, decisions table, uptime)
-//   - GET /healthz — JSON health probe (last decision summary, uptime, classify_dropped, classifier, dns_addr)
+//   - GET /healthz — JSON health probe (last decision summary, uptime, classify_dropped, log_dropped, classifier, dns_addr)
 //
 // Both routes read from the supplied Store; the Flags panel reads from
 // opts.Flags (nil allowed). The server is expected to bind 127.0.0.1 only
@@ -217,6 +229,9 @@ func HandlerWithOptions(store *Store, opts Options) http.Handler {
 		}
 		if opts.ClassifyDropped != nil {
 			resp.ClassifyDropped = opts.ClassifyDropped()
+		}
+		if opts.LogDropped != nil {
+			resp.LogDropped = opts.LogDropped()
 		}
 		resp.Classifier = "none"
 		if opts.Classifier != nil {
