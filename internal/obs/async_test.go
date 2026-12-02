@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -604,4 +605,67 @@ func TestAsyncWriter_ConcurrentWritesRacingCloseStayWholeAndOrdered(t *testing.T
 		}
 		next[rec.G]++
 	}
+}
+
+// TestAsyncWriter_OneP_BurstOf1000ParkedGoroutinesDropsNothing pins the burst
+// the default queue must absorb: with one P, 1000 goroutines that each log a
+// `query` line, park, and log again (2000 lines) drop nothing.
+//
+// It is deterministic. The output is held during each burst (the drain is
+// blocked inside the gated Write, holding the priming line), so the drain
+// never runs and the whole burst queues: 2000 lines of about 200 bytes, about
+// 0.4 MiB, against the 1 MiB default bound. The result does not depend on
+// scheduling. It guards the default bound, the `query` line size and the
+// queue's bound check. BenchmarkAsyncWriterBurst measures where drops begin
+// with a live output.
+func TestAsyncWriter_OneP_BurstOf1000ParkedGoroutinesDropsNothing(t *testing.T) {
+	prev := runtime.GOMAXPROCS(1)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	const n = 1000
+	for burst := range 3 {
+		g := newGatedWriter(t)
+		aw := obs.NewAsyncWriter(g, obs.DefaultAsyncBufferBytes, obs.DefaultAsyncReserveBytes)
+		logger := obs.NewLogger("info", aw)
+
+		mustWrite(t, aw, infoLine(t, 64))
+		waitEntered(t, g)
+
+		runParkedBurst(logger, n)
+		if d := aw.Dropped(); d != 0 {
+			t.Errorf("burst %d: Dropped() = %d, want 0 (output so far: %d bytes)", burst, d, len(g.String()))
+		}
+		g.releaseAll()
+		if err := closeWithin(t, aw, waitLimit); err != nil {
+			t.Fatalf("burst %d: Close: %v", burst, err)
+		}
+		out := g.String()
+		if got, want := len(splitLines(out)), 2*n+1; got != want {
+			t.Errorf("burst %d: output has %d lines, want %d", burst, got, want)
+		}
+		if reports := dropReports(t, out); len(reports) != 0 {
+			t.Errorf("burst %d: %d drop reports, want none", burst, len(reports))
+		}
+	}
+}
+
+// runParkedBurst starts n goroutines that each log a `query` record, park
+// until every goroutine has logged once, then log again. It returns when all
+// 2n lines have been written to logger.
+func runParkedBurst(logger *slog.Logger, n int) {
+	release := make(chan struct{})
+	var logged, done sync.WaitGroup
+	logged.Add(n)
+	done.Add(n)
+	for range n {
+		go func() {
+			defer done.Done()
+			logQueryRecord(logger)
+			logged.Done()
+			<-release
+			logQueryRecord(logger)
+		}()
+	}
+	logged.Wait()
+	close(release)
+	done.Wait()
 }

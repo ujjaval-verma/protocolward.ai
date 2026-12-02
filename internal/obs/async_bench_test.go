@@ -4,8 +4,11 @@ package obs_test
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"sync"
 	"testing"
 
 	"protocolward.ai/ward/internal/obs"
@@ -61,14 +64,81 @@ func logQueryLines(b *testing.B, w io.Writer) {
 	logger := obs.NewLogger("info", w)
 	b.ReportAllocs()
 	for b.Loop() {
-		logger.Info("query",
-			"qname", "nothere.unlisted.org",
-			"qtype", "A",
-			"upstream", "1.1.1.1:853",
-			"rtt_ms", int64(12),
-			"rcode", "NOERROR",
-			"src", "192.168.1.20:53124")
+		logQueryRecord(logger)
 	}
+}
+
+// logQueryRecord logs the exact `query` record forwardUpstream writes.
+func logQueryRecord(logger *slog.Logger) {
+	logger.Info("query",
+		"qname", "nothere.unlisted.org",
+		"qtype", "A",
+		"upstream", "1.1.1.1:853",
+		"rtt_ms", int64(12),
+		"rcode", "NOERROR",
+		"src", "192.168.1.20:53124")
+}
+
+// BenchmarkAsyncWriterBurst measures where the default queue starts to drop
+// when n goroutines each log a `query` line, wait for a round trip through a
+// responder goroutine, and log again, into a drained pipe (a live output).
+// It reports drops/burst and drop_pct (drops as a percentage of the 2n lines
+// logged). Run it with -cpu 1 and -cpu 4. The drop rates depend on
+// scheduling, so it is evidence for sizing log_buffer, not a gate.
+func BenchmarkAsyncWriterBurst(b *testing.B) {
+	for _, n := range []int{1000, 2000, 4000, 8000} {
+		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
+			f := openDrainedPipe(b)
+			var drops uint64
+			for b.Loop() {
+				// A fresh writer per burst, closed (drained) off the clock,
+				// so each burst starts from an empty queue instead of the
+				// previous burst's backlog.
+				aw := obs.NewAsyncWriter(f, obs.DefaultAsyncBufferBytes, obs.DefaultAsyncReserveBytes)
+				runRoundTripBurst(obs.NewLogger("info", aw), n)
+				b.StopTimer()
+				if err := aw.Close(context.Background()); err != nil {
+					b.Fatalf("Close: %v", err)
+				}
+				drops += aw.Dropped()
+				b.StartTimer()
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(drops)/float64(b.N), "drops/burst")
+			b.ReportMetric(100*float64(drops)/float64(2*n*b.N), "drop_pct")
+		})
+	}
+}
+
+// runRoundTripBurst starts n goroutines that each log a `query` record, send
+// a reply channel to a responder and wait on it, then log again. The
+// responder readying each requester is what pushes the drain goroutine to
+// the back of the run queue. The responder lives for one burst: req is
+// closed after every goroutine is done, so its loop exits.
+func runRoundTripBurst(logger *slog.Logger, n int) {
+	req := make(chan chan struct{})
+	responderDone := make(chan struct{})
+	go func() {
+		defer close(responderDone)
+		for reply := range req {
+			close(reply)
+		}
+	}()
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for range n {
+		go func() {
+			defer wg.Done()
+			logQueryRecord(logger)
+			reply := make(chan struct{})
+			req <- reply
+			<-reply
+			logQueryRecord(logger)
+		}()
+	}
+	wg.Wait()
+	close(req)
+	<-responderDone
 }
 
 func openDevNull(b *testing.B) *os.File {
