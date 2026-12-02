@@ -120,6 +120,10 @@ type serveOpts struct {
 	// dashListen (net.Listen). Only tests set it, to learn the address ward
 	// bound and to see that ward closed it.
 	listenDash func(addr string) (net.Listener, error)
+	// newLogWriter overrides the async log writer constructor, so a test can
+	// see the queue bound serveRun passes and hold the writer's output. Nil
+	// means newServeLogWriter on os.Stdout.
+	newLogWriter func(out io.Writer, bufBytes int) *obs.AsyncWriter
 	// notifySignals overrides how the second-signal exit hatch subscribes to
 	// SIGINT/SIGTERM. Nil means notifyShutdownSignals. Only tests set it.
 	notifySignals signalNotifier
@@ -612,8 +616,11 @@ const forcedExitFlushBudget = 100 * time.Millisecond
 // bufBytes is the queue bound (config.Config.LogBuffer). The second return
 // value is the writer's running count of dropped lines, for /healthz
 // log_dropped.
-func installServeLogger(ctx context.Context, level string, bufBytes int) (func(budget time.Duration), func() uint64) {
-	aw := newServeLogWriter(os.Stdout, bufBytes)
+func installServeLogger(ctx context.Context, level string, bufBytes int, newWriter func(io.Writer, int) *obs.AsyncWriter) (func(budget time.Duration), func() uint64) {
+	if newWriter == nil {
+		newWriter = newServeLogWriter
+	}
+	aw := newWriter(os.Stdout, bufBytes)
 	slog.SetDefault(obs.NewLogger(level, aw))
 	flush := func(budget time.Duration) {
 		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
@@ -657,7 +664,7 @@ func serveRun(ctx context.Context, opts serveOpts) error {
 	}
 
 	// ── Step 3: Bootstrap structured logging ─────────────────────────────────
-	flushLog, logDropped := installServeLogger(ctx, cfg.LogLevel, cfg.LogBuffer)
+	flushLog, logDropped := installServeLogger(ctx, cfg.LogLevel, cfg.LogBuffer, opts.newLogWriter)
 	defer flushLog(logFlushBudget) // registered first, so it runs last
 
 	// ── Step 3b: Dashboard flag (format and loopback) ────────────────────────

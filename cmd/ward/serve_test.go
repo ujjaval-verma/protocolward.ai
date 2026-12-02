@@ -1507,3 +1507,87 @@ func TestServe_Healthz_ReportsLogDropped(t *testing.T) {
 		t.Error("log_dropped missing with log_buffer set")
 	}
 }
+
+func TestServe_LogBufferAndLogDropped_Wired(t *testing.T) {
+	bw := newBlockingWriter()
+	var (
+		mu       sync.Mutex
+		gotBytes int
+		aw       *obs.AsyncWriter
+	)
+	w := startInProcWard(t, "log_buffer: \"4MiB\"\n", serveOpts{
+		newLogWriter: func(_ io.Writer, bufBytes int) *obs.AsyncWriter {
+			mu.Lock()
+			defer mu.Unlock()
+			gotBytes = bufBytes
+			aw = newServeLogWriter(bw, bufBytes)
+			return aw
+		},
+	})
+	// Registered after startInProcWard's cleanup, so it runs before stop and
+	// the final flush is not stuck behind the held output.
+	released := false
+	release := func() {
+		if !released {
+			released = true
+			close(bw.release)
+		}
+	}
+	defer w.stop(t)
+	defer release()
+
+	mu.Lock()
+	gb, held := gotBytes, aw
+	mu.Unlock()
+	if gb != 4<<20 {
+		t.Fatalf("log writer built with %d bytes, want %d (log_buffer: 4MiB)", gb, 4<<20)
+	}
+	select {
+	case <-bw.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held output was never written to")
+	}
+	// The output is held, so the queue only grows: a line longer than the
+	// bound cannot fit, and each one is dropped.
+	huge := rawLine("INFO", 5<<20)
+	for range 2 {
+		if _, err := held.Write(huge); err != nil {
+			t.Fatalf("Write: %v", err)
+		}
+	}
+	want := held.Dropped()
+	if want < 1 {
+		t.Fatalf("Dropped() = %d after oversized lines, want >= 1", want)
+	}
+	body := serveHealthzAt(t, w.dashAddr, func(b map[string]any) bool {
+		v, _ := b["log_dropped"].(float64)
+		return v >= float64(want)
+	})
+	if v, _ := body["log_dropped"].(float64); v < float64(want) || v < 1 {
+		t.Errorf("/healthz log_dropped = %v, want >= %d (the held writer's Dropped())", body["log_dropped"], want)
+	}
+}
+
+// serveHealthzAt polls /healthz at dashAddr until until(body) or 5 s, and
+// returns the last body.
+func serveHealthzAt(t *testing.T, dashAddr string, until func(map[string]any) bool) map[string]any {
+	t.Helper()
+	var got map[string]any
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if resp, err := httpGet(t, "http://"+dashAddr+"/healthz"); err == nil {
+			var body map[string]any
+			_ = json.NewDecoder(resp.Body).Decode(&body)
+			resp.Body.Close()
+			got = body
+			if until(body) {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if got == nil {
+		t.Fatal("/healthz did not answer within 5s")
+	}
+	return got
+}
