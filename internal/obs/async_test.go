@@ -359,9 +359,14 @@ func checkReport(t *testing.T, rec map[string]any, dropped, total float64) {
 			rec["dropped"], rec["dropped_total"], dropped, total)
 	}
 	rem, _ := rec["remediation"].(string)
-	for _, want := range []string{"log_level: warn", "not recoverable", "burst of queries", "slow or stopped stdout reader"} {
+	for _, want := range []string{"log_level: warn", "not recoverable", "burst of queries", "slow or stopped stdout reader", "log_buffer", "log_dropped", "512 bytes"} {
 		if !strings.Contains(rem, want) {
-			t.Errorf("remediation = %q, want it to contain %q (both causes, the fix, and that lines are not recoverable)", rem, want)
+			t.Errorf("remediation = %q, want it to contain %q (both causes, the fixes, and that lines are not recoverable)", rem, want)
+		}
+	}
+	for _, bad := range []string{"4,000", "2,000"} {
+		if strings.Contains(rem, bad) {
+			t.Errorf("remediation = %q, must not carry the fixed line count %q (it is only right at the default log_buffer)", rem, bad)
 		}
 	}
 }

@@ -28,10 +28,12 @@ const levelScanBytes = 96
 const (
 	dropReportMsg   = "log: lines dropped; log output fell behind"
 	dropRemediation = "ward logged faster than it could write to stdout: either a burst of queries " +
-		"(more than about 4,000 log lines at once) or a slow or stopped stdout reader " +
-		"(journald, docker, a pipe). Set log_level: warn in ward.yaml to stop the per-query " +
-		"info lines, and check the reader if drops continue. Dropped lines are not recoverable: " +
-		"the dashboard keeps only the most recent decisions"
+		"larger than the log queue or a slow or stopped stdout reader (journald, docker, a pipe). " +
+		"For bursts, raise log_buffer in ward.yaml: a burst of N queries needs about N x 512 bytes " +
+		"(default 1MiB, maximum 16MiB). Or set log_level: warn to stop the per-query info lines, " +
+		"which also helps once log_buffer is at its maximum, and check the reader if drops continue. " +
+		"GET /healthz on the dashboard reports the running total as log_dropped. " +
+		"Dropped lines are not recoverable: the dashboard keeps only the most recent decisions"
 )
 
 var (
