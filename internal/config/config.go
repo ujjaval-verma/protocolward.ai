@@ -343,8 +343,8 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
-// decodeRaw strictly decodes the YAML in data: unknown keys, null keys and
-// extra documents are rejected, in that order after the decode itself.
+// decodeRaw decodes the YAML in data strictly (KnownFields, so an unknown key
+// fails the decode itself), then rejects null keys, then extra documents.
 func decodeRaw(path string, data []byte) (rawConfig, error) {
 	var raw rawConfig
 	dec := yaml.NewDecoder(bytes.NewReader(data))
