@@ -201,7 +201,7 @@ func Export(c Config) ([]byte, error) {
 	// KiB, in range, and not the default. Anything else is omitted.
 	if c.LogBuffer != DefaultLogBufferBytes && c.LogBuffer >= MinLogBufferBytes &&
 		c.LogBuffer <= MaxLogBufferBytes && c.LogBuffer%1024 == 0 {
-		doc.LogBuffer = formatLogBuffer(c.LogBuffer)
+		doc.LogBuffer = FormatLogBuffer(c.LogBuffer)
 	}
 	// block_response is omitted entirely when it equals the address-mode
 	// defaults — keeps export output minimal and round-trip-correct
@@ -221,9 +221,11 @@ func Export(c Config) ([]byte, error) {
 	return configexport.Marshal(doc)
 }
 
-// formatLogBuffer renders a byte count as "<n>MiB" when it is a whole
-// number of MiB, else "<n>KiB". Load only produces whole KiB.
-func formatLogBuffer(n int) string {
+// FormatLogBuffer renders a byte count the way ward.yaml spells log_buffer:
+// "<n>MiB" when it is a whole number of MiB, else "<n>KiB". It expects a
+// positive whole number of KiB (Load only produces those); other values are
+// truncated, e.g. 1500 gives "1KiB".
+func FormatLogBuffer(n int) string {
 	if n%(1<<20) == 0 {
 		return strconv.Itoa(n>>20) + "MiB"
 	}
@@ -612,7 +614,7 @@ func parseLogBuffer(raw string) (int, error) {
 		return DefaultLogBufferBytes, nil
 	}
 	echo := truncateEcho(raw, 64)
-	minStr, maxStr, defStr := formatLogBuffer(MinLogBufferBytes), formatLogBuffer(MaxLogBufferBytes), formatLogBuffer(DefaultLogBufferBytes)
+	minStr, maxStr, defStr := FormatLogBuffer(MinLogBufferBytes), FormatLogBuffer(MaxLogBufferBytes), FormatLogBuffer(DefaultLogBufferBytes)
 	formatErr := &ValidationError{
 		Field:   "log_buffer",
 		Message: fmt.Sprintf("must be a whole number of KiB or MiB, got %q — remediation: write log_buffer as digits followed by KiB or MiB, e.g. \"4MiB\", or omit it to use %s", echo, defStr),

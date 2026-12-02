@@ -1484,6 +1484,65 @@ func TestLogBufferDefault_MatchesObsDefaults(t *testing.T) {
 	}
 }
 
+// TestDropReport_NamesConfigLogBufferLimits reads the remediation from a real
+// drop report and ties its default and maximum figures to internal/config.
+func TestDropReport_NamesConfigLogBufferLimits(t *testing.T) {
+	bw := newBlockingWriter()
+	aw := newServeLogWriter(bw, config.MinLogBufferBytes)
+	if _, err := aw.Write(rawLine("INFO", 64)); err != nil {
+		t.Fatalf("Write A: %v", err)
+	}
+	select {
+	case <-bw.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the output's Write was not called")
+	}
+	line := rawLine("INFO", 1024)
+	for range config.MinLogBufferBytes/len(line) + 1 {
+		if aw.Dropped() == 1 {
+			break
+		}
+		if n, err := aw.Write(line); n != len(line) || err != nil {
+			t.Fatalf("Write = (%d, %v)", n, err)
+		}
+	}
+	if d := aw.Dropped(); d != 1 {
+		t.Fatalf("Dropped() = %d after filling the queue, want 1", d)
+	}
+	close(bw.release)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := aw.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	const reportMsg = "log: lines dropped; log output fell behind"
+	bw.mu.Lock()
+	out := bw.buf.String()
+	bw.mu.Unlock()
+	var remediations []string
+	for _, l := range strings.Split(out, "\n") {
+		if l == "" {
+			continue
+		}
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(l), &rec); err != nil {
+			t.Fatalf("log line is not JSON: %q: %v", l, err)
+		}
+		if rec["msg"] == reportMsg {
+			rem, _ := rec["remediation"].(string)
+			remediations = append(remediations, rem)
+		}
+	}
+	if len(remediations) != 1 {
+		t.Fatalf("got %d drop reports, want exactly 1", len(remediations))
+	}
+	want := "(default " + config.FormatLogBuffer(config.DefaultLogBufferBytes) + ", maximum " + config.FormatLogBuffer(config.MaxLogBufferBytes) + ")"
+	if !strings.Contains(remediations[0], want) {
+		t.Errorf("remediation = %q, want it to contain %q; update dropRemediation in internal/obs/async.go and the sizing figures checkReport strips in internal/obs/async_test.go", remediations[0], want)
+	}
+}
+
 func TestDashboardOptions_PassesLogDropped(t *testing.T) {
 	opts := dashboardOptions(nil, false, func() uint64 { return 7 })
 	if opts.LogDropped == nil {
