@@ -299,7 +299,7 @@ type Server struct {
 	classifierDead atomic.Bool
 
 	// classifySlots bounds the classifyAsync goroutines alive at once to
-	// maxClassifyInFlight. handleQuery takes a slot without blocking and
+	// maxClassifyInFlight. forkClassify takes a slot without blocking and
 	// classifyAsync gives it back; with no free slot the classification is
 	// dropped, never queued.
 	classifySlots chan struct{}
@@ -764,28 +764,10 @@ func (s *Server) handleQuery(w dns.ResponseWriter, req *dns.Msg) {
 	// NormalizeName rejects it, so it misses.
 	qname := hostlist.FoldName(q.Name)
 
-	// Decoy short-circuit: fires BEFORE Engine.Decide so a decoy hit cannot
-	// be masked by an allowlist override. A matched decoy emits a Warn-level
-	// alert and writes the configured BlockResponse; the query is NEVER
-	// forwarded (forwarding would leak the decoy hostname upstream).
-	if s.cfg.Decoys != nil {
-		if id, matched, ok := s.cfg.Decoys.Match(qname); ok {
-			// LESSON (decoy-tripwire T8 Ralph I3): emit the alert BEFORE the
-			// wire write. If writeBlockResponse panics (e.g. an unhandled
-			// BlockResponse.Mode would hit the default: panic), the deferred
-			// recoverPanic catches it and returns SERVFAIL — but the alert
-			// log is the whole point of the feature, so it must be recorded
-			// first. The wire write is best-effort secondary to the audit
-			// trail. Block/allow attribution does NOT have this constraint
-			// because those log lines are operator-facing diagnostics, not
-			// security alerts.
-			s.logDecoyAlert(w, q, qname, id, matched)
-			s.writeBlockResponse(w, req)
-			if s.cfg.Decisions != nil {
-				s.cfg.Decisions.Record(qname, "decoy", matched)
-			}
-			return
-		}
+	// A decoy check runs BEFORE Engine.Decide so a decoy hit cannot be masked
+	// by an allowlist override.
+	if s.sinkDecoy(w, req, q, qname) {
+		return
 	}
 
 	var d policy.Decision
@@ -817,23 +799,58 @@ func (s *Server) handleQuery(w dns.ResponseWriter, req *dns.Msg) {
 		if s.cfg.Decisions != nil {
 			s.cfg.Decisions.Record(qname, "forward", "")
 		}
-		// SP10c slow-path observe fork: only fires on a forward (the fast-path
-		// miss). Block / allow short-circuited above; decoy short-circuited
-		// before policy.Decide. nil-Engine produces a zero-value Decision
-		// whose Action is ActionForward, so nil-Engine flows also reach here.
-		if s.cfg.Classifier != nil {
-			// Capture the client synchronously: the fork must not touch w.
-			client := clientHost(w.RemoteAddr())
-			select {
-			case s.classifySlots <- struct{}{}:
-				s.enterFlight()
-				go s.classifyAsync(qname, client)
-			default:
-				s.noteClassifyDropped(qname, "slow path at capacity")
-			}
-		}
+		s.forkClassify(w, qname)
 	default:
 		panic(fmt.Sprintf("policy: missing handler for action %v (invariant #2 violation)", d.Action))
+	}
+}
+
+// sinkDecoy is the decoy short-circuit. A matched decoy emits a Warn-level
+// alert and writes the configured BlockResponse; the query is NEVER forwarded
+// (forwarding would leak the decoy hostname upstream). It returns true when the
+// query was a decoy hit, false when cfg.Decoys is nil or nothing matches.
+func (s *Server) sinkDecoy(w dns.ResponseWriter, req *dns.Msg, q dns.Question, qname string) bool {
+	if s.cfg.Decoys == nil {
+		return false
+	}
+	id, matched, ok := s.cfg.Decoys.Match(qname)
+	if !ok {
+		return false
+	}
+	// LESSON (decoy-tripwire T8 Ralph I3): emit the alert BEFORE the
+	// wire write. If writeBlockResponse panics (e.g. an unhandled
+	// BlockResponse.Mode would hit the default: panic), the deferred
+	// recoverPanic catches it and returns SERVFAIL — but the alert
+	// log is the whole point of the feature, so it must be recorded
+	// first. The wire write is best-effort secondary to the audit
+	// trail. Block/allow attribution does NOT have this constraint
+	// because those log lines are operator-facing diagnostics, not
+	// security alerts.
+	s.logDecoyAlert(w, q, qname, id, matched)
+	s.writeBlockResponse(w, req)
+	if s.cfg.Decisions != nil {
+		s.cfg.Decisions.Record(qname, "decoy", matched)
+	}
+	return true
+}
+
+// forkClassify is the SP10c slow-path observe fork: handleQuery calls it only
+// for ActionForward (the fast-path miss), after the wire outcome. Block and
+// allow never reach it, and a decoy returns before policy.Decide. A nil-Engine
+// flow produces a zero-value Decision whose Action is ActionForward, so it
+// reaches here too.
+func (s *Server) forkClassify(w dns.ResponseWriter, qname string) {
+	if s.cfg.Classifier == nil {
+		return
+	}
+	// Capture the client synchronously: the fork must not touch w.
+	client := clientHost(w.RemoteAddr())
+	select {
+	case s.classifySlots <- struct{}{}:
+		s.enterFlight()
+		go s.classifyAsync(qname, client)
+	default:
+		s.noteClassifyDropped(qname, "slow path at capacity")
 	}
 }
 
@@ -1058,7 +1075,7 @@ func (s *Server) forwardUpstream(w dns.ResponseWriter, req *dns.Msg, qname strin
 }
 
 // classifyAsync is the SP10c slow-path goroutine entry. Called as
-// `go s.classifyAsync(qname, client)` from the ActionForward branch with a
+// `go s.classifyAsync(qname, client)` from forkClassify with a
 // classifySlots slot taken and s.inFlight.Add(1) already accounted; both
 // are released here, so Shutdown's drain blocks until the fork completes.
 // See Config.Classifier doc for the observe-only contract + the planned
