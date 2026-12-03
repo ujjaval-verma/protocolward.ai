@@ -44,8 +44,9 @@ linters-settings:
     # 80 body lines. funlen does not count the signature or the closing
     # brace, so a function may span up to 82 source lines: this does not
     # exactly encode #20's "nothing over 80 lines". Moving to 78 needs
-    # the production functions on the list below split, and serveRun and
-    # loadOne trimmed too (issue #24). Statements are not limited.
+    # the production functions serveRun and loadOne and two tests
+    # (FuzzLoad, TestServeRun_SignalDuringReap_Exits130) trimmed (issue
+    # #24). Statements are not limited.
     # ignore-comments is explicit so a v2 migration cannot change the count.
     lines: 80
     statements: -1
@@ -95,12 +96,42 @@ issues:
     # declaration up to the opening "(": `func`, receiver (variable and
     # type) and name. Changing parameters or results keeps the exemption;
     # renaming the function or its receiver drops it and lint fails.
-    # Remove an entry when its function is split; never add one. Any other
+    # Remove an entry when its function is split; never add one. Only test
+    # functions are listed: production code has no entry, so any production
     # function over 80 lines fails lint.
-    - path: _test\.go$
-      source: '^func (TestExitHatch|TestServeUntilStopped|TestShutdownServe|TestLoadServePolicy|TestLoadServeConfig|TestLoadHostLists|TestOpenModelClassifier|TestHandleQuery_Decoy_Alerts_And_Sinkholes|TestLoad_ValidationMessages_Locked|TestLoad_ValidationErrors_NameRemediation|FuzzHostlistLoad|FuzzDecoyNew|\(s \*FakeDoTServer\) handleConn|TestShutdown_SecondCallWaitsForOwnerToStopListeners|TestServe_ShutdownWithOnlyUDPServing_ReportsTCPNotStarted|writeVariant|BenchmarkHandleQuery)\('
-      linters:
-        - funlen
+    - path: (^|/)cmd/ward/classifier_test\.go$
+      source: '^func TestOpenModelClassifier\('
+      linters: [funlen]
+    - path: (^|/)cmd/ward/serve_shutdown_test\.go$
+      source: '^func (TestExitHatch|TestShutdownServe|TestServeUntilStopped)\('
+      linters: [funlen]
+    - path: (^|/)cmd/ward/serve_startup_test\.go$
+      source: '^func (TestLoadServeConfig|TestLoadHostLists|TestLoadServePolicy)\('
+      linters: [funlen]
+    - path: (^|/)internal/config/messages_test\.go$
+      source: '^func (TestLoad_ValidationMessages_Locked|TestLoad_ValidationErrors_NameRemediation)\('
+      linters: [funlen]
+    - path: (^|/)internal/dataplane/decoy_test\.go$
+      source: '^func TestHandleQuery_Decoy_Alerts_And_Sinkholes\('
+      linters: [funlen]
+    - path: (^|/)internal/dataplane/handlequery_bench_internal_test\.go$
+      source: '^func BenchmarkHandleQuery\('
+      linters: [funlen]
+    - path: (^|/)internal/dataplane/serve_shutdown_internal_test\.go$
+      source: '^func (TestServe_ShutdownWithOnlyUDPServing_ReportsTCPNotStarted|TestShutdown_SecondCallWaitsForOwnerToStopListeners)\('
+      linters: [funlen]
+    - path: (^|/)internal/decoy/fuzz_internal_test\.go$
+      source: '^func FuzzDecoyNew\('
+      linters: [funlen]
+    - path: (^|/)internal/hostlist/fuzz_internal_test\.go$
+      source: '^func FuzzHostlistLoad\('
+      linters: [funlen]
+    - path: (^|/)internal/update/fixturegen_test\.go$
+      source: '^func writeVariant\('
+      linters: [funlen]
+    - path: (^|/)internal/upstream/fake_dot_test\.go$
+      source: '^func \(s \*FakeDoTServer\) handleConn\('
+      linters: [funlen]
     # gocognit ratchet (issue #24). These test functions were over 30
     # when gocognit was enabled. Each rule pins its file and, by
     # `source:`, the declaration up to the opening "(". Remove an entry
