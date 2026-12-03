@@ -101,10 +101,6 @@ issues:
       source: '^func \(s \*Server\) handleQuery\('
       linters:
         - funlen
-    - path: (^|/)update/verify\.go$
-      source: '^func Verify\('
-      linters:
-        - funlen
     - path: _test\.go$
       source: '^func (TestExitHatch|TestServeUntilStopped|TestShutdownServe|TestLoadServePolicy|TestLoadServeConfig|TestLoadHostLists|TestOpenModelClassifier|TestHandleQuery_Decoy_Alerts_And_Sinkholes|TestLoad_ValidationMessages_Locked|TestLoad_ValidationErrors_NameRemediation|FuzzHostlistLoad|FuzzDecoyNew|\(s \*FakeDoTServer\) handleConn|TestShutdown_SecondCallWaitsForOwnerToStopListeners|TestServe_ShutdownWithOnlyUDPServing_ReportsTCPNotStarted|writeVariant|BenchmarkHandleQuery)\('
       linters:
