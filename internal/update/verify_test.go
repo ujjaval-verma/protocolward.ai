@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/theupdateframework/go-tuf/v2/metadata"
 )
 
 // fixtureDir resolves <repo-root>/testdata/update/v0.1-<variant>.
@@ -274,6 +276,26 @@ func TestVerify_ErrorPrecedence(t *testing.T) {
 			t.Errorf("error %q lacks sha256 mismatch", err)
 		}
 	})
+}
+
+// TestCheckTargetFiles_MissingSHA256 covers the branch Verify cannot reach
+// through the fixtures: a declared length that matches but no sha256 entry.
+func TestCheckTargetFiles_MissingSHA256(t *testing.T) {
+	dir := t.TempDir()
+	body := []byte("payload")
+	if err := os.WriteFile(filepath.Join(dir, "feed.json"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]*metadata.TargetFiles{
+		"feed.json": {Length: int64(len(body)), Hashes: metadata.Hashes{"sha512": []byte("x")}},
+	}
+	_, err := checkTargetFiles(dir, files)
+	if !errors.Is(err, ErrTargetHash) {
+		t.Fatalf("error = %v; want errors.Is(...%v)", err, ErrTargetHash)
+	}
+	if !strings.Contains(err.Error(), "lack sha256") {
+		t.Errorf("error %q lacks \"lack sha256\"", err)
+	}
 }
 
 func keys[K comparable, V any](m map[K]V) []K {
