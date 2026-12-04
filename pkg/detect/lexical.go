@@ -40,12 +40,13 @@
 package detect
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 
 	"protocolward.ai/ward/pkg/model"
@@ -364,42 +365,24 @@ func ramp(x, lo, hi float64) float64 {
 	return (x - lo) / (hi - lo)
 }
 
+// score builds Detail strings only for the reasons it returns, because most
+// names are quiet benign ones that return none.
 func (l *Lexical) score(label string) schema.Assessment {
 	f := l.measure(label)
 	damp := math.Min(1, float64(f.length)/shortLabel)
-	parts := []schema.Reason{
-		{
-			Code:   schema.ReasonRareNgrams,
-			Detail: fmt.Sprintf("letter sequences rare in popular names (%.1f bits/char)", f.meanNLL),
-			Weight: weightNgram * ramp(f.meanNLL, 3.5, 6.0) * damp,
-		},
-		{
-			Code:   schema.ReasonHighEntropy,
-			Detail: fmt.Sprintf("high character entropy (%.2f bits)", f.entropy),
-			Weight: weightEntropy * ramp(f.entropy, 2.8, 4.0) * damp,
-		},
-		{
-			Code:   schema.ReasonDigitHeavy,
-			Detail: fmt.Sprintf("%.0f%% of characters are digits", f.digit*100),
-			Weight: weightDigit * ramp(f.digit, 0.15, 0.5) * damp,
-		},
-		{
-			Code:   schema.ReasonConsonantRun,
-			Detail: fmt.Sprintf("run of %d consonants", f.consonant),
-			Weight: weightConsonant * ramp(float64(f.consonant), 3, 6) * damp,
-		},
-		{
-			Code:   schema.ReasonLongLabel,
-			Detail: fmt.Sprintf("long label (%d characters)", f.length),
-			Weight: weightLength * ramp(float64(f.length), 12, 24) * damp,
-		},
+	parts := [5]schema.Reason{
+		{Code: schema.ReasonRareNgrams, Weight: weightNgram * ramp(f.meanNLL, 3.5, 6.0) * damp},
+		{Code: schema.ReasonHighEntropy, Weight: weightEntropy * ramp(f.entropy, 2.8, 4.0) * damp},
+		{Code: schema.ReasonDigitHeavy, Weight: weightDigit * ramp(f.digit, 0.15, 0.5) * damp},
+		{Code: schema.ReasonConsonantRun, Weight: weightConsonant * ramp(float64(f.consonant), 3, 6) * damp},
+		{Code: schema.ReasonLongLabel, Weight: weightLength * ramp(float64(f.length), 12, 24) * damp},
 	}
 	total := 0.0
-	reasons := make([]schema.Reason, 0, len(parts))
+	kept := 0
 	for _, p := range parts {
 		total += p.Weight
 		if p.Weight >= reasonFloor {
-			reasons = append(reasons, p)
+			kept++
 		}
 	}
 	total = math.Min(1, math.Max(0, total))
@@ -407,9 +390,35 @@ func (l *Lexical) score(label string) schema.Assessment {
 	if total >= maliciousThreshold {
 		verdict = schema.VerdictMalicious
 	}
-	sort.SliceStable(reasons, func(i, j int) bool { return reasons[i].Weight > reasons[j].Weight })
-	if len(reasons) == 0 || (verdict == schema.VerdictBenign && total < quietScore) {
-		reasons = nil
+	if kept == 0 || (verdict == schema.VerdictBenign && total < quietScore) {
+		return schema.Assessment{Verdict: verdict, Score: total}
 	}
+	reasons := make([]schema.Reason, 0, kept)
+	for _, p := range parts {
+		if p.Weight >= reasonFloor {
+			p.Detail = f.detail(p.Code)
+			reasons = append(reasons, p)
+		}
+	}
+	// Stable, so equal weights keep the order of parts.
+	slices.SortStableFunc(reasons, func(a, b schema.Reason) int { return cmp.Compare(b.Weight, a.Weight) })
 	return schema.Assessment{Verdict: verdict, Score: total, Reasons: reasons}
+}
+
+// detail returns the explanation for one reason code. The five codes are the
+// ones score builds, so the empty result for any other is unreachable.
+func (f features) detail(code string) string {
+	switch code {
+	case schema.ReasonRareNgrams:
+		return fmt.Sprintf("letter sequences rare in popular names (%.1f bits/char)", f.meanNLL)
+	case schema.ReasonHighEntropy:
+		return fmt.Sprintf("high character entropy (%.2f bits)", f.entropy)
+	case schema.ReasonDigitHeavy:
+		return fmt.Sprintf("%.0f%% of characters are digits", f.digit*100)
+	case schema.ReasonConsonantRun:
+		return fmt.Sprintf("run of %d consonants", f.consonant)
+	case schema.ReasonLongLabel:
+		return fmt.Sprintf("long label (%d characters)", f.length)
+	}
+	return ""
 }
