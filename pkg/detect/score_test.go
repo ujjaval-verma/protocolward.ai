@@ -101,6 +101,9 @@ func TestAssess_ScoreAndReasonInvariants(t *testing.T) {
 		if a.Verdict == schema.VerdictBenign && a.Score < quietScore && a.Reasons != nil {
 			t.Errorf("%q: quiet benign carries reasons %+v", g.host, a.Reasons)
 		}
+		if g.host == "googleusercontent.com" && a.Score == 0 {
+			t.Errorf("%q: quiet benign Score is 0, want the computed score", g.host)
+		}
 		sum := 0.0
 		for i, r := range a.Reasons {
 			if !known[r.Code] {
