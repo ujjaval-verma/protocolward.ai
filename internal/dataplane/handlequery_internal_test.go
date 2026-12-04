@@ -450,7 +450,12 @@ func (r *effectResolver) Address() string { return "127.0.0.1:9001" }
 
 type effectRecorder struct{ log *effectLog }
 
-func (r effectRecorder) Record(_, action, _ string) { r.log.add("record:" + action) }
+func (r effectRecorder) Record(_, action, _ string) {
+	// Slow Record: a classify forked before it would otherwise usually win
+	// the race and still be logged after it, hiding the misorder.
+	time.Sleep(20 * time.Millisecond)
+	r.log.add("record:" + action)
+}
 
 type effectClassifier struct{ log *effectLog }
 
