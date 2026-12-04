@@ -3,6 +3,7 @@
 package update
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -138,6 +139,21 @@ func faultAppendByte(rel string) dirFault {
 	}
 }
 
+// faultEdit rewrites a file in place through edit.
+func faultEdit(rel string, edit func([]byte) []byte) dirFault {
+	return func(tb testing.TB, dir string) {
+		tb.Helper()
+		p := filepath.Join(dir, rel)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			tb.Fatalf("read %s: %v", rel, err)
+		}
+		if err := os.WriteFile(p, edit(b), 0o600); err != nil {
+			tb.Fatalf("write %s: %v", rel, err)
+		}
+	}
+}
+
 // faultedCopy copies the named fixture variant to a temp dir and applies
 // the faults in order.
 func faultedCopy(tb testing.TB, variant string, faults []dirFault) string {
@@ -228,6 +244,22 @@ func TestVerify_ErrorPrecedence(t *testing.T) {
 			t.Errorf("error %q lacks length=", err)
 		}
 	})
+	// Editing the signed version keeps the JSON valid but breaks the
+	// signature, so the delegate check must fire, and before expiry.
+	bumpVersion := faultEdit("targets.json", func(b []byte) []byte {
+		return bytes.Replace(b, []byte(`"version": 1`), []byte(`"version": 2`), 1)
+	})
+	for _, variant := range []string{"good", "expired"} {
+		t.Run("targets_signature_"+variant, func(t *testing.T) {
+			_, err := Verify(faultedCopy(t, variant, []dirFault{bumpVersion}), "")
+			if !errors.Is(err, ErrTUFTargets) {
+				t.Fatalf("error = %v; want errors.Is(...%v)", err, ErrTUFTargets)
+			}
+			if !strings.Contains(err.Error(), "delegate verify") {
+				t.Errorf("error %q lacks delegate verify", err)
+			}
+		})
+	}
 }
 
 func keys[K comparable, V any](m map[K]V) []K {
