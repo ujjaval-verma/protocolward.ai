@@ -248,6 +248,11 @@ func TestAssess_ReasonDetails(t *testing.T) {
 			{schema.ReasonHighEntropy, "high character entropy (3.80 bits)"},
 			{schema.ReasonLongLabel, "long label (32 characters)"},
 		}},
+		// high_entropy scores below reasonFloor, so it is dropped.
+		{"9to5mac.com", []reason{
+			{schema.ReasonRareNgrams, "letter sequences rare in popular names (6.6 bits/char)"},
+			{schema.ReasonDigitHeavy, "29% of characters are digits"},
+		}},
 		// Digit_heavy and consonant_run tie on weight; this row pins their order.
 		{"zxqwkj482913.com", []reason{
 			{schema.ReasonRareNgrams, "letter sequences rare in popular names (8.3 bits/char)"},
