@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"math"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -217,6 +218,53 @@ func TestPackage_NoIOImports(t *testing.T) {
 				p == "net" || strings.HasPrefix(p, "net/") || strings.HasPrefix(p, "protocolward.ai/ward/internal/") {
 				t.Errorf("%s imports %q; pkg/detect must stay I/O-free and wasm-safe", f, p)
 			}
+		}
+	}
+}
+
+// TestAssess_ReasonDetails pins the exact reason codes and detail texts, in
+// order. Regenerating ngrams.bin changes the bits/char figures in these rows.
+func TestAssess_ReasonDetails(t *testing.T) {
+	type reason struct{ code, detail string }
+	cases := []struct {
+		host string
+		want []reason
+	}{
+		{"xkcd.com", []reason{
+			{schema.ReasonRareNgrams, "letter sequences rare in popular names (5.7 bits/char)"},
+			{schema.ReasonConsonantRun, "run of 4 consonants"},
+		}},
+		{"qwkjxzpvtr.net", []reason{
+			{schema.ReasonRareNgrams, "letter sequences rare in popular names (7.1 bits/char)"},
+			{schema.ReasonConsonantRun, "run of 10 consonants"},
+			{schema.ReasonHighEntropy, "high character entropy (3.32 bits)"},
+		}},
+		{"8094deb269cb149e6250b7422f4a3acc.info", []reason{
+			{schema.ReasonRareNgrams, "letter sequences rare in popular names (8.3 bits/char)"},
+			{schema.ReasonDigitHeavy, "62% of characters are digits"},
+			{schema.ReasonHighEntropy, "high character entropy (3.80 bits)"},
+			{schema.ReasonLongLabel, "long label (32 characters)"},
+		}},
+		// Digit_heavy and consonant_run tie on weight; this row pins their order.
+		{"zxqwkj482913.com", []reason{
+			{schema.ReasonRareNgrams, "letter sequences rare in popular names (8.3 bits/char)"},
+			{schema.ReasonDigitHeavy, "50% of characters are digits"},
+			{schema.ReasonConsonantRun, "run of 6 consonants"},
+			{schema.ReasonHighEntropy, "high character entropy (3.58 bits)"},
+		}},
+	}
+	l := New()
+	for _, tc := range cases {
+		a, err := l.Assess(context.Background(), model.Input{Hostname: tc.host})
+		if err != nil {
+			t.Fatalf("Assess(%q) err = %v", tc.host, err)
+		}
+		var got []reason
+		for _, r := range a.Reasons {
+			got = append(got, reason{r.Code, r.Detail})
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("Assess(%q) reasons =\n %q\nwant\n %q", tc.host, got, tc.want)
 		}
 	}
 }
