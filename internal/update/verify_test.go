@@ -260,6 +260,20 @@ func TestVerify_ErrorPrecedence(t *testing.T) {
 			}
 		})
 	}
+	t.Run("target_hash_mismatch_same_length", func(t *testing.T) {
+		flip := faultEdit("targets/feed.json", func(b []byte) []byte {
+			out := bytes.Clone(b)
+			out[0] ^= 1 // same length, different digest
+			return out
+		})
+		_, err := Verify(faultedCopy(t, "good", []dirFault{flip}), "")
+		if !errors.Is(err, ErrTargetHash) {
+			t.Fatalf("error = %v; want errors.Is(...%v)", err, ErrTargetHash)
+		}
+		if !strings.Contains(err.Error(), "sha256 mismatch") {
+			t.Errorf("error %q lacks sha256 mismatch", err)
+		}
+	})
 }
 
 func keys[K comparable, V any](m map[K]V) []K {
