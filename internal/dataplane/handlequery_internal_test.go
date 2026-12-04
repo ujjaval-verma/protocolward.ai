@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -572,5 +573,56 @@ func TestHandleQuery_EffectOrder(t *testing.T) {
 				t.Errorf("effects = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// stackWriter fails the test's expectation when RemoteAddr runs anywhere but
+// under handleQuery's own call stack, which is deterministic where a flag set
+// after handleQuery returns would race with the forked goroutine.
+type stackWriter struct {
+	stubResponseWriter
+	onStack, offStack atomic.Int32
+}
+
+func (w *stackWriter) RemoteAddr() net.Addr {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		fr, more := frames.Next()
+		if strings.HasSuffix(fr.Function, "(*Server).handleQuery") {
+			w.onStack.Add(1)
+			return w.remoteAddr
+		}
+		if !more {
+			w.offStack.Add(1)
+			return w.remoteAddr
+		}
+	}
+}
+
+// TestForkClassify_DoesNotTouchWriter pins that the client address is
+// captured synchronously: the forked goroutine must never call w.
+func TestForkClassify_DoesNotTouchWriter(t *testing.T) {
+	srv, err := NewServer(Config{
+		ListenAddr:      "127.0.0.1:0",
+		Resolvers:       []Resolver{&stubResolver{}},
+		QueryTimeout:    time.Second,
+		ShutdownTimeout: time.Second,
+		Classifier:      effectClassifier{log: &effectLog{}},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	req := new(dns.Msg)
+	req.SetQuestion("free.example.", dns.TypeA)
+	raddr, _ := net.ResolveUDPAddr("udp", "127.0.0.1:12345")
+	w := &stackWriter{stubResponseWriter: stubResponseWriter{remoteAddr: raddr}}
+	srv.handleQuery(w, req)
+	srv.inFlight.Wait()
+	if got := w.onStack.Load(); got == 0 {
+		t.Error("RemoteAddr never called under handleQuery; the capture moved or the test is vacuous")
+	}
+	if got := w.offStack.Load(); got != 0 {
+		t.Errorf("RemoteAddr called %d time(s) off handleQuery's stack (from the fork)", got)
 	}
 }
