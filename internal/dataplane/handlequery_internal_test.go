@@ -13,9 +13,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -401,4 +405,225 @@ func TestHandleQuery_FoldOnce_AsyncClassifierMixedCase(t *testing.T) {
 		return
 	}
 	t.Fatal("no `policy: classified` record")
+}
+
+// effectLog is one ordered event list shared by the response writer, the
+// resolver, the decision recorder, the classifier and the slog handler. It is
+// locked because the classifier runs on the fork's goroutine.
+type effectLog struct {
+	mu     sync.Mutex
+	events []string
+}
+
+func (l *effectLog) add(e string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, e)
+}
+
+func (l *effectLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.events...)
+}
+
+type effectWriter struct {
+	stubResponseWriter
+	log *effectLog
+}
+
+func (w *effectWriter) WriteMsg(m *dns.Msg) error {
+	if m.Rcode == dns.RcodeServerFailure {
+		w.log.add("write:servfail")
+	} else {
+		w.log.add("write")
+	}
+	return nil
+}
+
+type effectResolver struct{ log *effectLog }
+
+func (r *effectResolver) Query(ctx context.Context, req *dns.Msg) (*dns.Msg, error) {
+	r.log.add("resolve")
+	return (&stubResolver{}).Query(ctx, req)
+}
+func (r *effectResolver) Address() string { return "127.0.0.1:9001" }
+
+type effectRecorder struct{ log *effectLog }
+
+func (r effectRecorder) Record(_, action, _ string) {
+	// Slow Record: a classify forked too early usually starts only after
+	// Record has logged, hiding the misorder; the sleep gives it time to
+	// log first.
+	time.Sleep(20 * time.Millisecond)
+	r.log.add("record:" + action)
+}
+
+type effectClassifier struct{ log *effectLog }
+
+func (c effectClassifier) Classify(context.Context, model.Input) (schema.Verdict, error) {
+	c.log.add("classify")
+	return schema.VerdictBenign, nil
+}
+
+// effectHandler records only the three synchronous policy lines for one qname.
+// `policy: classified` is logged by classifyAsync after Classify returns and
+// would race with the reader, so it is not recorded.
+type effectHandler struct {
+	log   *effectLog
+	qname string
+}
+
+func (h effectHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h effectHandler) WithAttrs([]slog.Attr) slog.Handler       { return h }
+func (h effectHandler) WithGroup(string) slog.Handler            { return h }
+func (h effectHandler) Handle(_ context.Context, r slog.Record) error {
+	switch r.Message {
+	case "policy: alert", "policy: blocked", "policy: allowed":
+	default:
+		return nil
+	}
+	match := false
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "qname" && a.Value.String() == h.qname {
+			match = true
+		}
+		return true
+	})
+	if match {
+		h.log.add("log:" + r.Message)
+	}
+	return nil
+}
+
+// effectOrderRows: one qname per policy action, the effects handleQuery must
+// produce for it, in order. badMode breaks BlockResponse.Mode after NewServer
+// (which rejects it), so the decoy write panics and recoverPanic answers.
+var effectOrderRows = []struct {
+	name    string
+	qname   string
+	badMode bool
+	want    []string
+}{
+	{"decoy", "trap.example", false, []string{"log:policy: alert", "write", "record:decoy"}},
+	{"block", "blocked.example", false, []string{"write", "log:policy: blocked", "record:block"}},
+	{"allow", "ok.example", false, []string{"log:policy: allowed", "resolve", "write", "record:allow"}},
+	{"forward", "free.example", false, []string{"resolve", "write", "record:forward", "classify"}},
+	{"decoy_write_panics", "trap.example", true, []string{"log:policy: alert", "write:servfail"}},
+}
+
+func runEffectOrder(t *testing.T, qname string, badMode bool) []string {
+	t.Helper()
+	log := &effectLog{}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(effectHandler{log: log, qname: qname}))
+	defer slog.SetDefault(prev)
+
+	allow, err := hostlist.FromEntries([]string{"ok.example"})
+	if err != nil {
+		t.Fatalf("allow FromEntries: %v", err)
+	}
+	block, err := hostlist.FromEntries([]string{"blocked.example"})
+	if err != nil {
+		t.Fatalf("block FromEntries: %v", err)
+	}
+	decoys, err := decoy.FromEntries([]string{"trap.example"})
+	if err != nil {
+		t.Fatalf("decoy FromEntries: %v", err)
+	}
+	srv, err := NewServer(Config{
+		ListenAddr:      "127.0.0.1:0",
+		Resolvers:       []Resolver{&effectResolver{log: log}},
+		QueryTimeout:    2 * time.Second,
+		ShutdownTimeout: 2 * time.Second,
+		Engine:          policy.NewEngine(allow, block),
+		Decoys:          decoys,
+		Decisions:       effectRecorder{log: log},
+		Classifier:      effectClassifier{log: log},
+		BlockResponse: config.BlockResponseConfig{
+			Mode: config.BlockResponseModeAddress,
+			A:    netip.MustParseAddr("0.0.0.0"),
+			AAAA: netip.MustParseAddr("::"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if badMode {
+		srv.cfg.BlockResponse.Mode = "bogus"
+	}
+	req := new(dns.Msg)
+	req.SetQuestion(qname+".", dns.TypeA)
+	raddr, _ := net.ResolveUDPAddr("udp", "127.0.0.1:12345")
+	srv.handleQuery(&effectWriter{stubResponseWriter: stubResponseWriter{remoteAddr: raddr}, log: log}, req)
+	srv.inFlight.Wait()
+	return log.snapshot()
+}
+
+// TestHandleQuery_EffectOrder pins the order of handleQuery's side effects
+// per action: the decoy alert before the wire write, the block write before
+// its attribution line, allow's attribution before the upstream call, and
+// Record after the wire outcome. A decoy whose write panics still logs the
+// alert, answers SERVFAIL and records nothing.
+// Serial: swaps slog.Default.
+func TestHandleQuery_EffectOrder(t *testing.T) {
+	for _, tc := range effectOrderRows {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runEffectOrder(t, tc.qname, tc.badMode)
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("effects = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// stackWriter fails the test's expectation when RemoteAddr runs anywhere but
+// under handleQuery's own call stack, which is deterministic where a flag set
+// after handleQuery returns would race with the forked goroutine.
+type stackWriter struct {
+	stubResponseWriter
+	onStack, offStack atomic.Int32
+}
+
+func (w *stackWriter) RemoteAddr() net.Addr {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		fr, more := frames.Next()
+		if strings.HasSuffix(fr.Function, "(*Server).handleQuery") {
+			w.onStack.Add(1)
+			return w.remoteAddr
+		}
+		if !more {
+			w.offStack.Add(1)
+			return w.remoteAddr
+		}
+	}
+}
+
+// TestForkClassify_DoesNotTouchWriter pins that the client address is
+// captured synchronously: the forked goroutine must never call RemoteAddr.
+func TestForkClassify_DoesNotTouchWriter(t *testing.T) {
+	srv, err := NewServer(Config{
+		ListenAddr:      "127.0.0.1:0",
+		Resolvers:       []Resolver{&stubResolver{}},
+		QueryTimeout:    time.Second,
+		ShutdownTimeout: time.Second,
+		Classifier:      effectClassifier{log: &effectLog{}},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	req := new(dns.Msg)
+	req.SetQuestion("free.example.", dns.TypeA)
+	raddr, _ := net.ResolveUDPAddr("udp", "127.0.0.1:12345")
+	w := &stackWriter{stubResponseWriter: stubResponseWriter{remoteAddr: raddr}}
+	srv.handleQuery(w, req)
+	srv.inFlight.Wait()
+	if got := w.onStack.Load(); got == 0 {
+		t.Error("RemoteAddr never called under handleQuery; the capture moved or the test is vacuous")
+	}
+	if got := w.offStack.Load(); got != 0 {
+		t.Errorf("RemoteAddr called %d time(s) off handleQuery's stack (from the fork)", got)
+	}
 }

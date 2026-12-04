@@ -76,6 +76,54 @@ type VerifiedTargets struct {
 // <fixtureDir>/cosign-trust-root.pem when empty.
 func Verify(fixtureDir, trustRootPath string) (*VerifiedTargets, error) {
 	// 1. Layout.
+	l, err := readLayout(fixtureDir, trustRootPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// 2. Cosign bundle verify (over sha256(rootBytes)).
+	if err := verifyCosign(l.root, l.bundle, l.trust); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrCosignBundle, err)
+	}
+
+	// 3. TUF root self-sign.
+	root, err := verifyRoot(l.root)
+	if err != nil {
+		return nil, err
+	}
+
+	// 4. TUF targets metadata.
+	targets, err := verifyTargets(root, l.targetsPath)
+	if err != nil {
+		return nil, err
+	}
+
+	// 5. Target file hashes.
+	declared, err := checkTargetFiles(l.targetsDir, targets.Signed.Targets)
+	if err != nil {
+		return nil, err
+	}
+
+	return &VerifiedTargets{
+		Targets:        declared,
+		RootVersion:    root.Signed.Version,
+		TargetsVersion: targets.Signed.Version,
+		Expires:        targets.Signed.Expires,
+	}, nil
+}
+
+// layout is what Verify's step 1 reads from the fixture directory. It
+// deliberately omits targets.json's content: that is read only after the
+// root self-sign check.
+type layout struct {
+	root, trust, bundle     []byte
+	targetsPath, targetsDir string
+}
+
+// readLayout is step 1: the four os.Stat checks, the targets/ directory
+// check, then reading root.json, the trust root and the cosign bundle in
+// that order.
+func readLayout(fixtureDir, trustRootPath string) (layout, error) {
 	rootPath := filepath.Join(fixtureDir, "root.json")
 	bundlePath := filepath.Join(fixtureDir, "root.json.cosign-bundle")
 	trustPath := trustRootPath
@@ -86,32 +134,36 @@ func Verify(fixtureDir, trustRootPath string) (*VerifiedTargets, error) {
 	targetsDir := filepath.Join(fixtureDir, "targets")
 	for _, p := range []string{rootPath, bundlePath, trustPath, targetsPath} {
 		if _, err := os.Stat(p); err != nil {
-			return nil, fmt.Errorf("%w: %s: %w", ErrFixtureLayout, p, err)
+			return layout{}, fmt.Errorf("%w: %s: %w", ErrFixtureLayout, p, err)
 		}
 	}
 	if info, err := os.Stat(targetsDir); err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("%w: targets/ not a directory under %s", ErrFixtureLayout, fixtureDir)
+		return layout{}, fmt.Errorf("%w: targets/ not a directory under %s", ErrFixtureLayout, fixtureDir)
 	}
 
 	rootBytes, err := os.ReadFile(rootPath)
 	if err != nil {
-		return nil, fmt.Errorf("%w: read root.json: %w", ErrFixtureLayout, err)
+		return layout{}, fmt.Errorf("%w: read root.json: %w", ErrFixtureLayout, err)
 	}
 	trustBytes, err := os.ReadFile(trustPath)
 	if err != nil {
-		return nil, fmt.Errorf("%w: read cosign-trust-root.pem: %w", ErrFixtureLayout, err)
+		return layout{}, fmt.Errorf("%w: read cosign-trust-root.pem: %w", ErrFixtureLayout, err)
 	}
 	bundleBytes, err := os.ReadFile(bundlePath)
 	if err != nil {
-		return nil, fmt.Errorf("%w: read cosign bundle: %w", ErrFixtureLayout, err)
+		return layout{}, fmt.Errorf("%w: read cosign bundle: %w", ErrFixtureLayout, err)
 	}
+	return layout{
+		root:        rootBytes,
+		trust:       trustBytes,
+		bundle:      bundleBytes,
+		targetsPath: targetsPath,
+		targetsDir:  targetsDir,
+	}, nil
+}
 
-	// 2. Cosign bundle verify (over sha256(rootBytes)).
-	if err := verifyCosign(rootBytes, bundleBytes, trustBytes); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrCosignBundle, err)
-	}
-
-	// 3. TUF root self-sign.
+// verifyRoot is step 3: parse root.json and check that it self-signs.
+func verifyRoot(rootBytes []byte) (*metadata.Metadata[metadata.RootType], error) {
 	root, err := metadata.Root().FromBytes(rootBytes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: parse: %w", ErrTUFRoot, err)
@@ -122,8 +174,12 @@ func Verify(fixtureDir, trustRootPath string) (*VerifiedTargets, error) {
 	if err := root.VerifyDelegate(metadata.ROOT, root); err != nil {
 		return nil, fmt.Errorf("%w: self-sign: %w", ErrTUFRoot, err)
 	}
+	return root, nil
+}
 
-	// 4. TUF targets metadata.
+// verifyTargets is step 4: read targets.json, parse it, verify it against
+// the root's delegation and check that it has not expired.
+func verifyTargets(root *metadata.Metadata[metadata.RootType], targetsPath string) (*metadata.Metadata[metadata.TargetsType], error) {
 	targetsBytes, err := os.ReadFile(targetsPath)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read targets.json: %w", ErrFixtureLayout, err)
@@ -138,11 +194,15 @@ func Verify(fixtureDir, trustRootPath string) (*VerifiedTargets, error) {
 	if targets.Signed.IsExpired(time.Now()) {
 		return nil, fmt.Errorf("%w: expired at %s", ErrTUFTargets, targets.Signed.Expires.Format(time.RFC3339))
 	}
+	return targets, nil
+}
 
-	// 5. Target file hashes.
-	declared := make(map[string]Target, len(targets.Signed.Targets))
-	for name, tf := range targets.Signed.Targets {
-		fp := filepath.Join(targetsDir, name)
+// checkTargetFiles is step 5: every declared target must exist under dir
+// with the declared length and sha256.
+func checkTargetFiles(dir string, files map[string]*metadata.TargetFiles) (map[string]Target, error) {
+	declared := make(map[string]Target, len(files))
+	for name, tf := range files {
+		fp := filepath.Join(dir, name)
 		body, err := os.ReadFile(fp)
 		if err != nil {
 			return nil, fmt.Errorf("%w: read target %s: %w", ErrFixtureLayout, name, err)
@@ -170,13 +230,7 @@ func Verify(fixtureDir, trustRootPath string) (*VerifiedTargets, error) {
 			Path:   fp,
 		}
 	}
-
-	return &VerifiedTargets{
-		Targets:        declared,
-		RootVersion:    root.Signed.Version,
-		TargetsVersion: targets.Signed.Version,
-		Expires:        targets.Signed.Expires,
-	}, nil
+	return declared, nil
 }
 
 // verifyCosign verifies that bundleBytes is a {"sig","cert"} JSON pair
