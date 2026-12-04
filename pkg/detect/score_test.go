@@ -281,8 +281,9 @@ func TestAssess_ReasonDetails(t *testing.T) {
 // storing it adds no allocation.
 var sinkScore schema.Assessment
 
-// TestScore_BuildsOnlyKeptDetails checks that score formats a Detail string
-// only for a reason it returns.
+// TestScore_BuildsOnlyKeptDetails checks two limits on allocation: a quiet
+// benign name builds no reason string, and a name that keeps two reasons does
+// not build all five.
 func TestScore_BuildsOnlyKeptDetails(t *testing.T) {
 	l := New()
 	cases := []struct {
