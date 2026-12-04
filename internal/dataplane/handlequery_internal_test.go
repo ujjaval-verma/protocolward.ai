@@ -602,7 +602,7 @@ func (w *stackWriter) RemoteAddr() net.Addr {
 }
 
 // TestForkClassify_DoesNotTouchWriter pins that the client address is
-// captured synchronously: the forked goroutine must never call w.
+// captured synchronously: the forked goroutine must never call RemoteAddr.
 func TestForkClassify_DoesNotTouchWriter(t *testing.T) {
 	srv, err := NewServer(Config{
 		ListenAddr:      "127.0.0.1:0",
