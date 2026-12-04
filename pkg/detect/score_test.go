@@ -268,3 +268,31 @@ func TestAssess_ReasonDetails(t *testing.T) {
 		}
 	}
 }
+
+// sinkScore keeps score's result alive. It is an Assessment, not an any, so
+// storing it adds no allocation.
+var sinkScore schema.Assessment
+
+// TestScore_BuildsOnlyKeptDetails checks that score formats a Detail string
+// only for a reason it returns.
+func TestScore_BuildsOnlyKeptDetails(t *testing.T) {
+	l := New()
+	cases := []struct {
+		label string
+		max   float64
+	}{
+		// Quiet benign names return no reasons, so no string is built.
+		{"google", 0},
+		{"googleusercontent", 0},
+		// Two of five reasons are kept. Building all five costs 8. The
+		// headroom over the expected 4 is for -race, where sync.Pool drops
+		// some of fmt's buffers at random.
+		{"xkcd", 7},
+	}
+	for _, tc := range cases {
+		got := testing.AllocsPerRun(1000, func() { sinkScore = l.score(tc.label) })
+		if got > tc.max {
+			t.Errorf("score(%q) allocs = %v, want at most %v", tc.label, got, tc.max)
+		}
+	}
+}
