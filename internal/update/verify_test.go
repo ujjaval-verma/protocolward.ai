@@ -225,7 +225,8 @@ var precedenceRows = []struct {
 
 // TestVerify_ErrorPrecedence pins which sentinel Verify reports when two
 // faults are present: layout stats, then cosign, then the TUF root, then
-// targets.json (read, parse, expiry), then the target files.
+// targets.json (read, parse, signature, expiry), then the target files. The
+// single-fault subtests pin the length, signature and sha256 checks.
 func TestVerify_ErrorPrecedence(t *testing.T) {
 	for _, tc := range precedenceRows {
 		t.Run(tc.name, func(t *testing.T) {
