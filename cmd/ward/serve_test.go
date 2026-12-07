@@ -1656,11 +1656,17 @@ func serveHealthzAt(t *testing.T, dashAddr string, until func(map[string]any) bo
 // the loaded config, so a swapped or dropped field fails here.
 func TestServeRun_DataplaneConfig(t *testing.T) {
 	captureSlog(t)
-	cfgPath := filepath.Join(t.TempDir(), "ward.yaml")
+	dir := t.TempDir()
+	decoyPath := filepath.Join(dir, "decoys.txt")
+	if err := os.WriteFile(decoyPath, []byte("canary.example.test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "ward.yaml")
 	body := "upstreams:\n  - address: \"127.0.0.1:9999\"\n    server_name: \"unused.test\"\n" +
 		"listen: \"" + placeholderListen + "\"\n" +
 		"timeouts:\n  query: \"1500ms\"\n  shutdown: \"50ms\"\n" +
-		"block_response:\n  mode: nxdomain\n"
+		"block_response:\n  mode: nxdomain\n" +
+		"decoys:\n  - id: \"canary\"\n    path: \"" + decoyPath + "\"\n"
 	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1717,8 +1723,8 @@ func TestServeRun_DataplaneConfig(t *testing.T) {
 	if f, ok := got.Flags.(*web.FlagLog); !ok || f == nil {
 		t.Errorf("Flags = %T, want non-nil *web.FlagLog", got.Flags)
 	}
-	if got.Decoys != nil {
-		t.Errorf("Decoys = %v, want nil (no decoys configured)", got.Decoys)
+	if got.Decoys == nil {
+		t.Error("Decoys is nil, want the configured decoy set")
 	}
 	if got.Classifier != nil {
 		t.Errorf("Classifier = %v, want nil (no model configured)", got.Classifier)
