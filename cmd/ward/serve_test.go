@@ -28,6 +28,7 @@ import (
 	"protocolward.ai/ward/internal/config"
 	"protocolward.ai/ward/internal/dataplane"
 	"protocolward.ai/ward/internal/obs"
+	"protocolward.ai/ward/internal/web"
 	"protocolward.ai/ward/pkg/detect"
 	pmodel "protocolward.ai/ward/pkg/model"
 	"protocolward.ai/ward/pkg/schema"
@@ -1649,4 +1650,77 @@ func serveHealthzAt(t *testing.T, dashAddr string, until func(map[string]any) bo
 		t.Fatal("/healthz did not answer within 5s")
 	}
 	return got
+}
+
+// TestServeRun_DataplaneConfig pins the dataplane.Config serveRun builds from
+// the loaded config, so a swapped or dropped field fails here.
+func TestServeRun_DataplaneConfig(t *testing.T) {
+	captureSlog(t)
+	cfgPath := filepath.Join(t.TempDir(), "ward.yaml")
+	body := "upstreams:\n  - address: \"127.0.0.1:9999\"\n    server_name: \"unused.test\"\n" +
+		"listen: \"" + placeholderListen + "\"\n" +
+		"timeouts:\n  query: \"1500ms\"\n  shutdown: \"50ms\"\n" +
+		"block_response:\n  mode: nxdomain\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var (
+		logBuf safeBuffer
+		got    dataplane.Config
+		calls  int
+	)
+	err := serveRun(context.Background(), serveOpts{
+		configPath:     cfgPath,
+		listenAddr:     "127.0.0.1:0",
+		dashListenAddr: "127.0.0.1:0",
+		listenDash:     newDashRecorder().listen,
+		newLogWriter: func(_ io.Writer, bufBytes int) *obs.AsyncWriter {
+			return newServeLogWriter(&logBuf, bufBytes)
+		},
+		newDataplane: func(cfg dataplane.Config) (*dataplane.Server, error) {
+			calls++
+			got = cfg
+			return nil, errors.New("stop")
+		},
+	})
+	var se *serveError
+	if !errors.As(err, &se) || se.Code != 1 {
+		t.Fatalf("serveRun err = %v; want *serveError code 1", err)
+	}
+	if calls != 1 {
+		t.Fatalf("newDataplane called %d times, want 1", calls)
+	}
+	if got.ListenAddr != "127.0.0.1:0" {
+		t.Errorf("ListenAddr = %q, want 127.0.0.1:0", got.ListenAddr)
+	}
+	if got.QueryTimeout != 1500*time.Millisecond {
+		t.Errorf("QueryTimeout = %v, want 1.5s", got.QueryTimeout)
+	}
+	if got.ShutdownTimeout != 50*time.Millisecond {
+		t.Errorf("ShutdownTimeout = %v, want 50ms", got.ShutdownTimeout)
+	}
+	if want := (config.BlockResponseConfig{Mode: config.BlockResponseModeNXDOMAIN}); got.BlockResponse != want {
+		t.Errorf("BlockResponse = %+v, want %+v", got.BlockResponse, want)
+	}
+	if got.CounterSeed != 0 {
+		t.Errorf("CounterSeed = %d, want 0", got.CounterSeed)
+	}
+	if len(got.Resolvers) != 1 {
+		t.Errorf("len(Resolvers) = %d, want 1", len(got.Resolvers))
+	}
+	if got.Engine == nil {
+		t.Error("Engine is nil")
+	}
+	if s, ok := got.Decisions.(*web.Store); !ok || s == nil {
+		t.Errorf("Decisions = %T, want non-nil *web.Store", got.Decisions)
+	}
+	if f, ok := got.Flags.(*web.FlagLog); !ok || f == nil {
+		t.Errorf("Flags = %T, want non-nil *web.FlagLog", got.Flags)
+	}
+	if got.Decoys != nil {
+		t.Errorf("Decoys = %v, want nil (no decoys configured)", got.Decoys)
+	}
+	if got.Classifier != nil {
+		t.Errorf("Classifier = %v, want nil (no model configured)", got.Classifier)
+	}
 }
