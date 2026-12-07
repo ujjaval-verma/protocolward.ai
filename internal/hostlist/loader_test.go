@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -331,6 +332,10 @@ func TestLoad_ReadErrorNamesRemediation(t *testing.T) {
 	}
 	if errors.Is(err, bufio.ErrTooLong) {
 		t.Errorf("error wraps bufio.ErrTooLong: %v", err)
+	}
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) {
+		t.Errorf("error does not wrap the underlying *fs.PathError: %v", err)
 	}
 	msg := err.Error()
 	if want := fmt.Sprintf("hostlist: read %q: ", dir); !strings.HasPrefix(msg, want) {
