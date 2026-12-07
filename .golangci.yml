@@ -150,9 +150,6 @@ issues:
     - path: (^|/)internal/config/config_test\.go$
       source: '^func TestValidateListen\('
       linters: [gocognit]
-    - path: (^|/)internal/config/fuzz_test\.go$
-      source: '^func FuzzLoad\('
-      linters: [gocognit]
     - path: (^|/)internal/dataplane/handlequery_bench_internal_test\.go$
       source: '^func BenchmarkHandleQuery\('
       linters: [gocognit]

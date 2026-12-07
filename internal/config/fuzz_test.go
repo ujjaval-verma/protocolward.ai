@@ -113,6 +113,34 @@ func containsKey(n *yaml.Node, key string, seen map[*yaml.Node]bool) bool {
 	return false
 }
 
+// checkLoadError asserts that an error from config.Load is one of the four
+// documented types, that a validation error names a remediation (invariant 8),
+// and that its text is not empty.
+func checkLoadError(t *testing.T, err error) {
+	t.Helper()
+	var (
+		mf *config.MissingFileError
+		pe *config.ParseError
+		uk *config.UnknownKeyError
+		ve *config.ValidationError
+	)
+	if !errors.As(err, &mf) && !errors.As(err, &pe) && !errors.As(err, &uk) && !errors.As(err, &ve) {
+		t.Fatalf("Load returned an undocumented error type %T: %v", err, err)
+	}
+	// Invariant 8: every validation error names a remediation, with
+	// text after the last marker.
+	if errors.As(err, &ve) {
+		const marker = " — remediation: "
+		i := strings.LastIndex(ve.Message, marker)
+		if i < 0 || strings.TrimSpace(ve.Message[i+len(marker):]) == "" {
+			t.Fatalf("ValidationError for %q names no remediation: %q", ve.Field, ve.Message)
+		}
+	}
+	if err.Error() == "" {
+		t.Fatalf("Load returned an error with empty text (%T)", err)
+	}
+}
+
 // FuzzLoad asserts config.Load never panics, returns only its documented
 // error types, and that a loaded config exports to a fixed point. Its scratch
 // directory comes from f.TempDir, so each run of the target (and each fuzz
@@ -156,27 +184,7 @@ func FuzzLoad(f *testing.F) {
 		}
 		cfg, err := config.Load(p1)
 		if err != nil {
-			var (
-				mf *config.MissingFileError
-				pe *config.ParseError
-				uk *config.UnknownKeyError
-				ve *config.ValidationError
-			)
-			if !errors.As(err, &mf) && !errors.As(err, &pe) && !errors.As(err, &uk) && !errors.As(err, &ve) {
-				t.Fatalf("Load returned an undocumented error type %T: %v", err, err)
-			}
-			// Invariant 8: every validation error names a remediation, with
-			// text after the last marker.
-			if errors.As(err, &ve) {
-				const marker = " — remediation: "
-				i := strings.LastIndex(ve.Message, marker)
-				if i < 0 || strings.TrimSpace(ve.Message[i+len(marker):]) == "" {
-					t.Fatalf("ValidationError for %q names no remediation: %q", ve.Field, ve.Message)
-				}
-			}
-			if err.Error() == "" {
-				t.Fatalf("Load returned an error with empty text (%T)", err)
-			}
+			checkLoadError(t, err)
 			return
 		}
 		e1, err := config.Export(cfg)
