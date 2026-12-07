@@ -316,3 +316,27 @@ func TestLoad_OverlongLineErrorsWithLineAndRemediation(t *testing.T) {
 		t.Errorf("error %q has no remediation naming \"split or remove line 3\"", msg)
 	}
 }
+
+func TestLoad_ReadErrorNamesRemediation(t *testing.T) {
+	// A directory opens fine but the first read fails (EISDIR), which is the
+	// scanner-error path that is not the over-long-line case.
+	dir := t.TempDir()
+	_, _, err := hostlist.Load([]hostlist.Source{{ID: "dir", Path: dir}})
+	if err == nil {
+		t.Fatal("Load of a directory: got nil error")
+	}
+	var missing *hostlist.MissingSourceError
+	if errors.As(err, &missing) {
+		t.Errorf("error is a MissingSourceError: %v", err)
+	}
+	if errors.Is(err, bufio.ErrTooLong) {
+		t.Errorf("error wraps bufio.ErrTooLong: %v", err)
+	}
+	msg := err.Error()
+	if want := fmt.Sprintf("hostlist: read %q: ", dir); !strings.HasPrefix(msg, want) {
+		t.Errorf("message %q does not start with %q", msg, want)
+	}
+	if want := " — remediation: check the file is not truncated"; !strings.HasSuffix(msg, want) {
+		t.Errorf("message %q does not end with %q", msg, want)
+	}
+}
