@@ -90,13 +90,13 @@ issues:
         - gosec
         - errcheck
     # funlen ratchet (issue #24). These functions were over 80 lines when
-    # funlen was enabled and are over 78 now. Each rule
-    # pins its file and, by `source:`, the declaration up to the opening
-    # "(": `func`, receiver (variable and type) and name. Changing parameters or results keeps the exemption;
-    # renaming the function or its receiver drops it and lint fails.
-    # Remove an entry when its function is split; never add one. Only test
-    # functions are listed: production code has no entry, so any production
-    # function over 78 lines fails lint.
+    # funlen was enabled and are over 78 now. Each rule pins its file and,
+    # by `source:`, the declaration up to the opening "(": `func`, receiver
+    # (variable and type) and name. Changing parameters or results keeps
+    # the exemption; renaming the function or its receiver drops it and
+    # lint fails. Remove an entry when its function is split; never add
+    # one. Only test functions are listed: production code has no entry,
+    # so any production function over 78 lines fails lint.
     - path: (^|/)cmd/ward/classifier_test\.go$
       source: '^func TestOpenModelClassifier\('
       linters: [funlen]
