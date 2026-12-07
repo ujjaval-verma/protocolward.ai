@@ -654,6 +654,24 @@ func flushBeforeExit(flush func(time.Duration), exit func(int)) func(int) {
 	}
 }
 
+// serveDataplaneConfig assembles the dataplane.Config serveRun hands to the
+// dataplane constructor from the loaded config and the pieces built so far.
+func serveDataplaneConfig(cfg config.Config, clients []dataplane.Resolver, engine *policy.Engine, decoys *decoy.Set, dash *web.Store, flags *web.FlagLog, classifier dataplane.SlowPathClassifier) dataplane.Config {
+	return dataplane.Config{
+		ListenAddr:      cfg.Listen,
+		Resolvers:       clients,
+		Engine:          engine,
+		Decoys:          decoys,
+		Decisions:       dash,
+		Flags:           flags,
+		BlockResponse:   cfg.BlockResponse,
+		CounterSeed:     0,
+		QueryTimeout:    cfg.Timeouts.Query,
+		ShutdownTimeout: cfg.Timeouts.Shutdown,
+		Classifier:      classifier,
+	}
+}
+
 // serveRun is the testable core of the serve subcommand. It returns a
 // *serveError on error (Code 1 or 2). A nil return means clean exit.
 func serveRun(ctx context.Context, opts serveOpts) error {
@@ -706,19 +724,7 @@ func serveRun(ctx context.Context, opts serveOpts) error {
 	defer closeClassifier()
 
 	// ── Step 5: Construct dataplane server ───────────────────────────────────
-	srv, err := newServeDataplane(opts, dataplane.Config{
-		ListenAddr:      cfg.Listen,
-		Resolvers:       clients,
-		Engine:          engine,
-		Decoys:          decoySet,
-		Decisions:       dashStore,
-		Flags:           flagLog,
-		BlockResponse:   cfg.BlockResponse,
-		CounterSeed:     0,
-		QueryTimeout:    cfg.Timeouts.Query,
-		ShutdownTimeout: cfg.Timeouts.Shutdown,
-		Classifier:      classifier,
-	})
+	srv, err := newServeDataplane(opts, serveDataplaneConfig(cfg, clients, engine, decoySet, dashStore, flagLog, classifier))
 	if err != nil {
 		// Adapter cleanup runs via the deferred close above.
 		return err
