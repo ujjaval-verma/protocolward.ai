@@ -41,14 +41,12 @@ linters-settings:
     # functions over 30 are listed under issues.exclude-rules.
     min-complexity: 30
   funlen:
-    # 80 body lines. funlen does not count the signature or the closing
-    # brace, so a function may span up to 82 source lines: this does not
-    # exactly encode #20's "nothing over 80 lines". Moving to 78 needs
-    # the production functions serveRun and loadOne and two tests
-    # (FuzzLoad, TestServeRun_SignalDuringReap_Exits130) trimmed (issue
-    # #24). Statements are not limited.
+    # 78 body lines. funlen does not count the line with `func` or the
+    # closing brace's line (it does count the continuation lines of a
+    # multi-line signature), so a function spans at most 80 source lines:
+    # #20's "nothing over 80 lines". Statements are not limited.
     # ignore-comments is explicit so a v2 migration cannot change the count.
-    lines: 80
+    lines: 78
     statements: -1
     ignore-comments: false
   dupl:
@@ -92,13 +90,13 @@ issues:
         - gosec
         - errcheck
     # funlen ratchet (issue #24). These functions were over 80 lines when
-    # funlen was enabled. Each rule pins its file and, by `source:`, the
-    # declaration up to the opening "(": `func`, receiver (variable and
-    # type) and name. Changing parameters or results keeps the exemption;
-    # renaming the function or its receiver drops it and lint fails.
-    # Remove an entry when its function is split; never add one. Only test
-    # functions are listed: production code has no entry, so any production
-    # function over 80 lines fails lint.
+    # funlen was enabled and are over 78 now. Each rule pins its file and,
+    # by `source:`, the declaration up to the opening "(": `func`, receiver
+    # (variable and type) and name. Changing parameters or results keeps
+    # the exemption; renaming the function or its receiver drops it and
+    # lint fails. Remove an entry when its function is split; never add
+    # one. Only test functions are listed: production code has no entry,
+    # so any production function over 78 lines fails lint.
     - path: (^|/)cmd/ward/classifier_test\.go$
       source: '^func TestOpenModelClassifier\('
       linters: [funlen]
@@ -149,9 +147,6 @@ issues:
       linters: [gocognit]
     - path: (^|/)internal/config/config_test\.go$
       source: '^func TestValidateListen\('
-      linters: [gocognit]
-    - path: (^|/)internal/config/fuzz_test\.go$
-      source: '^func FuzzLoad\('
       linters: [gocognit]
     - path: (^|/)internal/dataplane/handlequery_bench_internal_test\.go$
       source: '^func BenchmarkHandleQuery\('

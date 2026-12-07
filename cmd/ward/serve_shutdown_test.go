@@ -858,6 +858,17 @@ func TestServeUntilStopped_ShutdownOutlivesCancelledCtx(t *testing.T) {
 	}
 }
 
+// waitUntil polls ok every 5ms for up to 5s and fails the test, with the log
+// captured so far, if it never holds.
+func waitUntil(t *testing.T, logs *safeBuffer, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s not seen within 5s\nlog:\n%s", what, logs.String())
+		}
+	}
+}
+
 // A second signal that arrives while serveRun is reaping the model child
 // still exits 130: the hatch is disarmed only after the reap. The child holds
 // the reap open until the close grace kills it, so the signal lands inside it.
@@ -904,22 +915,14 @@ func TestServeRun_SignalDuringReap_Exits130(t *testing.T) {
 		}
 	}()
 
-	waitFor := func(what string, ok func() bool) {
-		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%s not seen within 5s\nlog:\n%s", what, logs.String())
-			}
-		}
-	}
-	waitFor("dns: listening", func() bool { return strings.Contains(logs.String(), "dns: listening") })
+	waitUntil(t, logs, "dns: listening", func() bool { return strings.Contains(logs.String(), "dns: listening") })
 	c := &dns.Client{Timeout: 500 * time.Millisecond}
 	q := new(dns.Msg)
 	q.SetQuestion("example.test.", dns.TypeA)
 	_, _, _ = c.Exchange(q, w.dnsAddr) // SERVFAIL (dead upstream); the classification still runs
-	waitFor("the model child's reply", func() bool { _, err := os.Stat(started); return err == nil })
+	waitUntil(t, logs, "the model child's reply", func() bool { _, err := os.Stat(started); return err == nil })
 	w.cancel()
-	waitFor("ward serve: stopped", func() bool { return strings.Contains(logs.String(), "ward serve: stopped") })
+	waitUntil(t, logs, "ward serve: stopped", func() bool { return strings.Contains(logs.String(), "ward serve: stopped") })
 	if got := rec.got(); len(got) != 0 {
 		t.Fatalf("events before the second signal = %q, want none", got)
 	}
