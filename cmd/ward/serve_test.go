@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1766,5 +1767,34 @@ func TestDataplaneBlockResponse(t *testing.T) {
 				t.Errorf("dataplaneBlockResponse(%+v) = %+v, want %+v", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestDataplaneBlockResponse_FieldsMirrorConfig fails when a field is added to
+// config.BlockResponseConfig without a counterpart on dataplane.BlockResponse
+// (or the reverse), so dataplaneBlockResponse cannot silently drop it.
+func TestDataplaneBlockResponse_FieldsMirrorConfig(t *testing.T) {
+	cfgType := reflect.TypeOf(config.BlockResponseConfig{})
+	dpType := reflect.TypeOf(dataplane.BlockResponse{})
+	if cfgType.NumField() != dpType.NumField() {
+		t.Errorf("field count: config.BlockResponseConfig has %d, dataplane.BlockResponse has %d",
+			cfgType.NumField(), dpType.NumField())
+	}
+	for i := range cfgType.NumField() {
+		cf := cfgType.Field(i)
+		df, ok := dpType.FieldByName(cf.Name)
+		if !ok {
+			t.Errorf("config.BlockResponseConfig.%s has no dataplane.BlockResponse counterpart", cf.Name)
+			continue
+		}
+		if cf.Type.Kind() != df.Type.Kind() {
+			t.Errorf("field %s: config kind %s, dataplane kind %s", cf.Name, cf.Type.Kind(), df.Type.Kind())
+		}
+	}
+	for i := range dpType.NumField() {
+		name := dpType.Field(i).Name
+		if _, ok := cfgType.FieldByName(name); !ok {
+			t.Errorf("dataplane.BlockResponse.%s has no config.BlockResponseConfig counterpart", name)
+		}
 	}
 }
