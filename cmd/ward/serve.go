@@ -655,9 +655,11 @@ func flushBeforeExit(flush func(time.Duration), exit func(int)) func(int) {
 }
 
 // dataplaneBlockResponse maps the loaded block-response config onto the
-// dataplane's own type, one explicit case per mode. An unset mode (the only
-// one config.Load lets through besides the two known ones) maps to the zero
-// Mode, which dataplane.NewServer rejects with its remediation.
+// dataplane's own type, one explicit case per mode. config.Load never lets
+// an unset mode through (a missing or empty mode defaults to address, an
+// unknown one is rejected), so an unset mode only arrives from a hand-built
+// config. It maps to the zero Mode, which dataplane.NewServer rejects with
+// its remediation.
 func dataplaneBlockResponse(br config.BlockResponseConfig) dataplane.BlockResponse {
 	out := dataplane.BlockResponse{A: br.A, AAAA: br.AAAA}
 	switch br.Mode {
