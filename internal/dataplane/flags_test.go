@@ -346,37 +346,53 @@ func TestFlags_LogLine_OnePerFlag(t *testing.T) {
 	}
 }
 
-// S1 contract: invalid hostnames return a wrapped detect.ErrInvalidHostname.
-// That is a quiet skip — Debug only, no flag, no Warn — and the
-// model-unavailable latch is NOT tripped (the next query is still assessed).
+// S1 contract: an input the classifier refuses to score wraps the contract
+// sentinel model.ErrInvalidInput (detect.ErrInvalidHostname does, and so does
+// any other classifier's input error). That is a quiet skip — Debug only, no
+// flag, no Warn — and the model-unavailable latch is NOT tripped (the next
+// query is still assessed).
 // Serial: swaps slog.Default through obs.Capture to assert on log records.
-func TestFlags_InvalidHostname_QuietSkip_NoLatch(t *testing.T) {
-	restore := obs.Capture(t)
-	defer restore()
-	fa := &fakeAssessor{err: fmt.Errorf("detect: label 2: %w", detect.ErrInvalidHostname)}
-	rf := &recordingFlags{}
-	runForwardWithFlags(t, fa, rf, "a.example.com.", "b.example.com.")
+func TestFlags_InvalidInput_QuietSkip_NoLatch(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"detect_invalid_hostname", fmt.Errorf("detect: label 2: %w", detect.ErrInvalidHostname)},
+		{"contract_sentinel_only", fmt.Errorf("x: %w", model.ErrInvalidInput)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			restore := obs.Capture(t)
+			defer restore()
+			fa := &fakeAssessor{err: tc.err}
+			rf := &recordingFlags{}
+			runForwardWithFlags(t, fa, rf, "a.example.com.", "b.example.com.")
 
-	if got := fa.assessCalls.Load(); got != 2 {
-		t.Errorf("assess calls = %d, want 2 (latch must not trip)", got)
-	}
-	if got := rf.all(); len(got) != 0 {
-		t.Errorf("invalid hostname produced flags: %+v", got)
-	}
-	recs := obs.Captured(t)
-	if n := countMsg(recs, "policy: classify skipped"); n != 2 {
-		t.Errorf("skipped records = %d, want 2", n)
-	}
-	for _, r := range recs {
-		if r["msg"] == "policy: classify skipped" && r["level"] != "DEBUG" {
-			t.Errorf("skip logged at %v, want DEBUG", r["level"])
-		}
-		if r["level"] == "WARN" || r["level"] == "ERROR" {
-			t.Errorf("unexpected %v record: %v", r["level"], r)
-		}
-	}
-	if !errors.Is(fa.err, detect.ErrInvalidHostname) {
-		t.Fatal("test setup: fake error must wrap detect.ErrInvalidHostname")
+			if got := fa.assessCalls.Load(); got != 2 {
+				t.Errorf("assess calls = %d, want 2 (latch must not trip)", got)
+			}
+			if got := rf.all(); len(got) != 0 {
+				t.Errorf("invalid input produced flags: %+v", got)
+			}
+			recs := obs.Captured(t)
+			if n := countMsg(recs, "policy: classify skipped"); n != 2 {
+				t.Errorf("skipped records = %d, want 2", n)
+			}
+			for _, r := range recs {
+				if r["msg"] == "policy: classify skipped" && r["level"] != "DEBUG" {
+					t.Errorf("skip logged at %v, want DEBUG", r["level"])
+				}
+				if r["level"] == "WARN" || r["level"] == "ERROR" {
+					t.Errorf("unexpected %v record: %v", r["level"], r)
+				}
+				if r["msg"] == "policy: model unavailable" {
+					t.Errorf("latch tripped: %v", r)
+				}
+			}
+			if !errors.Is(fa.err, model.ErrInvalidInput) {
+				t.Fatal("test setup: fake error must wrap model.ErrInvalidInput")
+			}
+		})
 	}
 }
 

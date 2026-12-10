@@ -39,7 +39,6 @@ import (
 	"protocolward.ai/ward/internal/hostlist"
 	adapter "protocolward.ai/ward/internal/model"
 	"protocolward.ai/ward/internal/policy"
-	"protocolward.ai/ward/pkg/detect"
 	"protocolward.ai/ward/pkg/model"
 	"protocolward.ai/ward/pkg/schema"
 )
@@ -1179,7 +1178,7 @@ func (s *Server) recoverClassifyPanic(qname string) {
 // updates the drop counter or the classifierDead latch where the error
 // calls for it. builtin is true on the Assessor path.
 func (s *Server) logClassifyError(qname string, err error, builtin bool) {
-	if errors.Is(err, detect.ErrInvalidHostname) {
+	if errors.Is(err, model.ErrInvalidInput) {
 		// Root queries ("" after the trailing-dot strip), IP literals,
 		// control or non-ASCII bytes, malformed labels: normal DNS
 		// traffic the lexical detector refuses to score. Quiet by
