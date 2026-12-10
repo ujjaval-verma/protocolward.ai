@@ -1199,10 +1199,12 @@ func (s *Server) recoverClassifyPanic(qname string) {
 // calls for it. builtin is true on the Assessor path.
 func (s *Server) logClassifyError(qname string, err error, builtin bool) {
 	if errors.Is(err, model.ErrInvalidInput) {
-		// Root queries ("" after the trailing-dot strip), IP literals,
-		// control or non-ASCII bytes, malformed labels: normal DNS
-		// traffic the lexical detector refuses to score. Quiet by
-		// design — never a Warn, never the unavailable latch.
+		// Any classifier that wraps model.ErrInvalidInput is refusing to
+		// score this input, which is normal DNS traffic rather than a
+		// fault. Quiet by design — never a Warn, never the unavailable
+		// latch. For the lexical detector that means root queries ("" after
+		// the trailing-dot strip), IP literals, control or non-ASCII
+		// bytes, and malformed labels.
 		slog.Debug("policy: classify skipped",
 			"qname", qname,
 			"reason", "not a scorable hostname",
