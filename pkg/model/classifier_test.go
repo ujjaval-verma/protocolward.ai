@@ -82,3 +82,9 @@ func TestAssessor_OptionalUpgradeFromClassifier(t *testing.T) {
 		t.Error("staticClassifier unexpectedly satisfies Assessor; the interface must stay optional")
 	}
 }
+
+func TestErrInvalidInput_Message(t *testing.T) {
+	if got, want := model.ErrInvalidInput.Error(), "model: invalid input"; got != want {
+		t.Fatalf("ErrInvalidInput.Error() = %q, want %q", got, want)
+	}
+}
