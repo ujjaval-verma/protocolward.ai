@@ -23,7 +23,7 @@
 //     mutates connection state. scripts/dod.sh bullet 12 enforces the
 //     import rule at the package boundary.
 //
-//   - ADR-0007: pkg/model is stable public API (Apache-2.0, like the whole repository). Adding a
+//   - ADR-0004: pkg/model is stable public API (Apache-2.0, like the whole repository). Adding a
 //     field to Input is non-breaking; renaming or removing a field is
 //     not. The Classifier signature is the load-bearing surface.
 //
