@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -34,12 +35,10 @@ import (
 
 	"github.com/miekg/dns"
 
-	"protocolward.ai/ward/internal/config"
 	"protocolward.ai/ward/internal/decoy"
 	"protocolward.ai/ward/internal/hostlist"
 	adapter "protocolward.ai/ward/internal/model"
 	"protocolward.ai/ward/internal/policy"
-	"protocolward.ai/ward/pkg/detect"
 	"protocolward.ai/ward/pkg/model"
 	"protocolward.ai/ward/pkg/schema"
 )
@@ -120,6 +119,26 @@ type FlagRecorder interface {
 	RecordFlag(qname, client string, score float64, reasonCodes []string)
 }
 
+// BlockResponseMode is the wire shape of a block answer.
+type BlockResponseMode string
+
+// The block-response modes. Every switch on a BlockResponseMode lists both as
+// explicit cases (invariant #2).
+const (
+	// BlockResponseAddress answers A and AAAA queries with the configured
+	// sinkhole addresses.
+	BlockResponseAddress BlockResponseMode = "address"
+	// BlockResponseNXDOMAIN answers every blocked query with NXDOMAIN.
+	BlockResponseNXDOMAIN BlockResponseMode = "nxdomain"
+)
+
+// BlockResponse is the answer sent on a blocklist or decoy hit.
+type BlockResponse struct {
+	Mode BlockResponseMode
+	A    netip.Addr
+	AAAA netip.Addr
+}
+
 // Config parameterises a Server instance.
 type Config struct {
 	// ListenAddr is the address to bind UDP and TCP listeners on (e.g. "127.0.0.1:53").
@@ -152,7 +171,7 @@ type Config struct {
 	// BlockResponse controls the wire shape returned on a blocklist hit
 	// (mode=address with A/AAAA, or mode=nxdomain). Always populated by the
 	// caller; an unset Mode panics at handle time per invariant #2.
-	BlockResponse config.BlockResponseConfig
+	BlockResponse BlockResponse
 
 	// Decisions, when non-nil, is called once per query after the policy
 	// decision is reached. Used by the dashboard /healthz endpoint to surface
@@ -349,10 +368,10 @@ func NewServer(cfg Config) (*Server, error) {
 	// would never be emitted (decoy-tripwire T8 Ralph I2).
 	if cfg.Engine != nil || cfg.Decoys != nil {
 		switch cfg.BlockResponse.Mode {
-		case config.BlockResponseModeAddress, config.BlockResponseModeNXDOMAIN:
+		case BlockResponseAddress, BlockResponseNXDOMAIN:
 			// ok
 		default:
-			return nil, fmt.Errorf("dataplane.NewServer: BlockResponse.Mode must be %q or %q when Engine or Decoys is configured, got %q — remediation: set block_response.mode in ward.yaml (default %q)", config.BlockResponseModeAddress, config.BlockResponseModeNXDOMAIN, cfg.BlockResponse.Mode, config.BlockResponseModeAddress)
+			return nil, fmt.Errorf("dataplane.NewServer: BlockResponse.Mode must be %q or %q when Engine or Decoys is configured, got %q — remediation: set block_response.mode in ward.yaml (default %q)", BlockResponseAddress, BlockResponseNXDOMAIN, cfg.BlockResponse.Mode, BlockResponseAddress)
 		}
 	}
 	if cfg.QueryTimeout == 0 {
@@ -883,7 +902,7 @@ func (s *Server) writeFormatError(w dns.ResponseWriter, req *dns.Msg) {
 const blockResponseTTL = 60
 
 // writeBlockResponse emits the wire response for a blocklist hit, shaped by
-// the configured BlockResponseConfig. Both switches are exhaustive; the
+// the configured BlockResponse. Both switches are exhaustive; the
 // outer default panics on an unknown Mode to satisfy invariant #2.
 //
 // LESSON PRESERVED (slice-B T5 I1): miekg/dns's SetRcode internally calls
@@ -897,9 +916,9 @@ func (s *Server) writeBlockResponse(w dns.ResponseWriter, req *dns.Msg) {
 	q := req.Question[0]
 
 	switch s.cfg.BlockResponse.Mode {
-	case config.BlockResponseModeNXDOMAIN:
+	case BlockResponseNXDOMAIN:
 		resp.SetRcode(req, dns.RcodeNameError)
-	case config.BlockResponseModeAddress:
+	case BlockResponseAddress:
 		switch q.Qtype {
 		case dns.TypeA:
 			resp.SetReply(req)
@@ -1179,11 +1198,13 @@ func (s *Server) recoverClassifyPanic(qname string) {
 // updates the drop counter or the classifierDead latch where the error
 // calls for it. builtin is true on the Assessor path.
 func (s *Server) logClassifyError(qname string, err error, builtin bool) {
-	if errors.Is(err, detect.ErrInvalidHostname) {
-		// Root queries ("" after the trailing-dot strip), IP literals,
-		// control or non-ASCII bytes, malformed labels: normal DNS
-		// traffic the lexical detector refuses to score. Quiet by
-		// design — never a Warn, never the unavailable latch.
+	if errors.Is(err, model.ErrInvalidInput) {
+		// Any classifier that wraps model.ErrInvalidInput is refusing to
+		// score this input, which is normal DNS traffic rather than a
+		// fault. Quiet by design — never a Warn, never the unavailable
+		// latch. For the lexical detector that means root queries ("" after
+		// the trailing-dot strip), IP literals, control or non-ASCII
+		// bytes, and malformed labels.
 		slog.Debug("policy: classify skipped",
 			"qname", qname,
 			"reason", "not a scorable hostname",

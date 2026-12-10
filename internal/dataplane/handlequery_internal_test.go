@@ -26,7 +26,6 @@ import (
 
 	"github.com/miekg/dns"
 
-	"protocolward.ai/ward/internal/config"
 	"protocolward.ai/ward/internal/decoy"
 	"protocolward.ai/ward/internal/hostlist"
 	"protocolward.ai/ward/internal/obs"
@@ -132,8 +131,8 @@ func TestHandleQuery_UnknownAction_Panics(t *testing.T) {
 		cfg: Config{
 			// BlockResponse with valid mode so writeBlockResponse won't panic
 			// for unrelated reasons; we never reach it for Action(255).
-			BlockResponse: config.BlockResponseConfig{
-				Mode: config.BlockResponseModeAddress,
+			BlockResponse: BlockResponse{
+				Mode: BlockResponseAddress,
 				A:    netip.MustParseAddr("0.0.0.0"),
 				AAAA: netip.MustParseAddr("::"),
 			},
@@ -190,7 +189,7 @@ func TestWriteBlockResponse_WriteFailureLogsFoldedQname(t *testing.T) {
 	restore := obs.Capture(t)
 	defer restore()
 
-	s := &Server{cfg: Config{BlockResponse: config.BlockResponseConfig{Mode: config.BlockResponseModeNXDOMAIN}}}
+	s := &Server{cfg: Config{BlockResponse: BlockResponse{Mode: BlockResponseNXDOMAIN}}}
 	req := new(dns.Msg)
 	req.SetQuestion("Ads.Example.COM.", dns.TypeA)
 	s.writeBlockResponse(&failingResponseWriter{}, req)
@@ -264,8 +263,8 @@ func runFoldOnce(t *testing.T, tc foldOnceRow) {
 		Engine:          policy.NewEngine(allow, block),
 		Decoys:          decoys,
 		Decisions:       rec,
-		BlockResponse: config.BlockResponseConfig{
-			Mode: config.BlockResponseModeAddress,
+		BlockResponse: BlockResponse{
+			Mode: BlockResponseAddress,
 			A:    netip.MustParseAddr("0.0.0.0"),
 			AAAA: netip.MustParseAddr("::"),
 		},
@@ -380,8 +379,8 @@ func TestHandleQuery_FoldOnce_AsyncClassifierMixedCase(t *testing.T) {
 		ShutdownTimeout: time.Second,
 		Engine:          policy.NewEngine(nil, nil),
 		Classifier:      maliciousClassifier{},
-		BlockResponse: config.BlockResponseConfig{
-			Mode: config.BlockResponseModeAddress,
+		BlockResponse: BlockResponse{
+			Mode: BlockResponseAddress,
 			A:    netip.MustParseAddr("0.0.0.0"),
 			AAAA: netip.MustParseAddr("::"),
 		},
@@ -540,8 +539,8 @@ func runEffectOrder(t *testing.T, qname string, badMode bool) []string {
 		Decoys:          decoys,
 		Decisions:       effectRecorder{log: log},
 		Classifier:      effectClassifier{log: log},
-		BlockResponse: config.BlockResponseConfig{
-			Mode: config.BlockResponseModeAddress,
+		BlockResponse: BlockResponse{
+			Mode: BlockResponseAddress,
 			A:    netip.MustParseAddr("0.0.0.0"),
 			AAAA: netip.MustParseAddr("::"),
 		},

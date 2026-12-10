@@ -13,9 +13,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1705,7 +1707,7 @@ func TestServeRun_DataplaneConfig(t *testing.T) {
 	if got.ShutdownTimeout != 50*time.Millisecond {
 		t.Errorf("ShutdownTimeout = %v, want 50ms", got.ShutdownTimeout)
 	}
-	if want := (config.BlockResponseConfig{Mode: config.BlockResponseModeNXDOMAIN}); got.BlockResponse != want {
+	if want := (dataplane.BlockResponse{Mode: dataplane.BlockResponseNXDOMAIN}); got.BlockResponse != want {
 		t.Errorf("BlockResponse = %+v, want %+v", got.BlockResponse, want)
 	}
 	if got.CounterSeed != 0 {
@@ -1728,5 +1730,71 @@ func TestServeRun_DataplaneConfig(t *testing.T) {
 	}
 	if got.Classifier != nil {
 		t.Errorf("Classifier = %v, want nil (no model configured)", got.Classifier)
+	}
+}
+
+// TestDataplaneBlockResponse pins the explicit config-to-dataplane mapping of
+// the block response: each config mode maps to its dataplane constant, the
+// addresses are copied, and an unset mode stays unset so dataplane.NewServer
+// reports it.
+func TestDataplaneBlockResponse(t *testing.T) {
+	a := netip.MustParseAddr("192.0.2.1")
+	aaaa := netip.MustParseAddr("2001:db8::1")
+	tests := []struct {
+		name string
+		in   config.BlockResponseConfig
+		want dataplane.BlockResponse
+	}{
+		{
+			name: "address",
+			in:   config.BlockResponseConfig{Mode: config.BlockResponseModeAddress, A: a, AAAA: aaaa},
+			want: dataplane.BlockResponse{Mode: dataplane.BlockResponseAddress, A: a, AAAA: aaaa},
+		},
+		{
+			name: "nxdomain",
+			in:   config.BlockResponseConfig{Mode: config.BlockResponseModeNXDOMAIN},
+			want: dataplane.BlockResponse{Mode: dataplane.BlockResponseNXDOMAIN},
+		},
+		{
+			name: "unset",
+			in:   config.BlockResponseConfig{},
+			want: dataplane.BlockResponse{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := dataplaneBlockResponse(tt.in); got != tt.want {
+				t.Errorf("dataplaneBlockResponse(%+v) = %+v, want %+v", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestDataplaneBlockResponse_FieldsMirrorConfig fails when a field is added to
+// config.BlockResponseConfig without a counterpart on dataplane.BlockResponse
+// (or the reverse), so dataplaneBlockResponse cannot silently drop it.
+func TestDataplaneBlockResponse_FieldsMirrorConfig(t *testing.T) {
+	cfgType := reflect.TypeOf(config.BlockResponseConfig{})
+	dpType := reflect.TypeOf(dataplane.BlockResponse{})
+	if cfgType.NumField() != dpType.NumField() {
+		t.Errorf("field count: config.BlockResponseConfig has %d, dataplane.BlockResponse has %d",
+			cfgType.NumField(), dpType.NumField())
+	}
+	for i := range cfgType.NumField() {
+		cf := cfgType.Field(i)
+		df, ok := dpType.FieldByName(cf.Name)
+		if !ok {
+			t.Errorf("config.BlockResponseConfig.%s has no dataplane.BlockResponse counterpart", cf.Name)
+			continue
+		}
+		if cf.Type.Kind() != df.Type.Kind() {
+			t.Errorf("field %s: config kind %s, dataplane kind %s", cf.Name, cf.Type.Kind(), df.Type.Kind())
+		}
+	}
+	for i := range dpType.NumField() {
+		name := dpType.Field(i).Name
+		if _, ok := cfgType.FieldByName(name); !ok {
+			t.Errorf("dataplane.BlockResponse.%s has no config.BlockResponseConfig counterpart", name)
+		}
 	}
 }

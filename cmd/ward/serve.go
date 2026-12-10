@@ -654,6 +654,25 @@ func flushBeforeExit(flush func(time.Duration), exit func(int)) func(int) {
 	}
 }
 
+// dataplaneBlockResponse maps the loaded block-response config onto the
+// dataplane's own type, one explicit case per mode. config.Load never lets
+// an unset mode through (a missing or empty mode defaults to address, an
+// unknown one is rejected), so an unset mode only arrives from a hand-built
+// config. It maps to the zero Mode, which dataplane.NewServer rejects with
+// its remediation.
+func dataplaneBlockResponse(br config.BlockResponseConfig) dataplane.BlockResponse {
+	out := dataplane.BlockResponse{A: br.A, AAAA: br.AAAA}
+	switch br.Mode {
+	case config.BlockResponseModeAddress:
+		out.Mode = dataplane.BlockResponseAddress
+	case config.BlockResponseModeNXDOMAIN:
+		out.Mode = dataplane.BlockResponseNXDOMAIN
+	default:
+		// Unset: leave Mode zero so NewServer reports it.
+	}
+	return out
+}
+
 // serveDataplaneConfig assembles the dataplane.Config serveRun hands to the
 // dataplane constructor from the loaded config and the pieces built so far.
 func serveDataplaneConfig(cfg config.Config, clients []dataplane.Resolver, engine *policy.Engine, decoys *decoy.Set, dash *web.Store, flags *web.FlagLog, classifier dataplane.SlowPathClassifier) dataplane.Config {
@@ -664,7 +683,7 @@ func serveDataplaneConfig(cfg config.Config, clients []dataplane.Resolver, engin
 		Decoys:          decoys,
 		Decisions:       dash,
 		Flags:           flags,
-		BlockResponse:   cfg.BlockResponse,
+		BlockResponse:   dataplaneBlockResponse(cfg.BlockResponse),
 		CounterSeed:     0,
 		QueryTimeout:    cfg.Timeouts.Query,
 		ShutdownTimeout: cfg.Timeouts.Shutdown,

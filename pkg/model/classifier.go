@@ -23,7 +23,7 @@
 //     mutates connection state. scripts/dod.sh bullet 12 enforces the
 //     import rule at the package boundary.
 //
-//   - ADR-0007: pkg/model is stable public API (Apache-2.0, like the whole repository). Adding a
+//   - ADR-0004: pkg/model is stable public API (Apache-2.0, like the whole repository). Adding a
 //     field to Input is non-breaking; renaming or removing a field is
 //     not. The Classifier signature is the load-bearing surface.
 //
@@ -35,6 +35,7 @@ package model
 
 import (
 	"context"
+	"errors"
 
 	"protocolward.ai/ward/pkg/schema"
 )
@@ -59,6 +60,12 @@ type Input struct {
 	UserAgent string
 }
 
+// ErrInvalidInput is wrapped by a Classifier or Assessor error when the
+// implementation refuses to score the Input (for example, a hostname that
+// is not a valid DNS name). Callers test it with errors.Is and MUST NOT
+// treat it as the classifier being unavailable.
+var ErrInvalidInput = errors.New("model: invalid input")
+
 // Classifier is the slow-path tier-2 contract. Implementations MUST be
 // safe for concurrent Classify calls (the dataplane fork in SP10c
 // dispatches without holding a lock). They MUST NOT touch connection
@@ -68,10 +75,10 @@ type Input struct {
 // (Benign/Telemetry/Malicious) and err is nil. A non-nil err signals
 // either an infrastructure failure (model process unavailable, timeout,
 // context cancellation, etc.) or an input the implementation refuses to
-// score. Implementations expose input errors as sentinels (for example
-// detect.ErrInvalidHostname) so callers can tell them apart with
-// errors.Is; callers MUST NOT treat an input error as the model being
-// unavailable. Either way the returned Verdict is unspecified when err is
+// score. Implementations wrap ErrInvalidInput for the latter
+// (detect.ErrInvalidHostname is one example) so callers can tell them
+// apart with errors.Is; callers MUST NOT treat an input error as the model
+// being unavailable. Either way the returned Verdict is unspecified when err is
 // non-nil and the caller MUST NOT consume it. Wire-form parsing happens
 // upstream in pkg/schema; schema.ErrUnknownVerdict will not appear at
 // this boundary.

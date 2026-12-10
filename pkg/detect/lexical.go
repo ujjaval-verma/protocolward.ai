@@ -55,7 +55,18 @@ import (
 
 // ErrInvalidHostname is returned (wrapped, with a fixed reason) by Assess
 // and Classify when the input is not a syntactically valid DNS name.
-var ErrInvalidHostname = errors.New("detect: invalid hostname")
+//
+// It wraps [model.ErrInvalidInput], so callers that only know the model
+// contract can recognise it with errors.Is.
+var ErrInvalidHostname error = &invalidHostnameError{msg: "detect: invalid hostname"}
+
+// invalidHostnameError is the type behind ErrInvalidHostname: a fixed
+// message that unwraps to the contract-level model.ErrInvalidInput.
+type invalidHostnameError struct{ msg string }
+
+func (e *invalidHostnameError) Error() string { return e.msg }
+
+func (e *invalidHostnameError) Unwrap() error { return model.ErrInvalidInput }
 
 //go:embed ngrams.bin
 var ngramsBin []byte

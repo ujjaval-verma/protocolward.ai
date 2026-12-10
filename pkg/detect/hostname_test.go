@@ -134,3 +134,22 @@ func TestAssess_UnscoredNamesAreQuietBenign(t *testing.T) {
 		}
 	}
 }
+
+func TestErrInvalidHostname_WrapsInvalidInput(t *testing.T) {
+	if !errors.Is(ErrInvalidHostname, model.ErrInvalidInput) {
+		t.Fatal("errors.Is(ErrInvalidHostname, model.ErrInvalidInput) = false, want true")
+	}
+	if got, want := ErrInvalidHostname.Error(), "detect: invalid hostname"; got != want {
+		t.Fatalf("ErrInvalidHostname.Error() = %q, want %q", got, want)
+	}
+	_, err := New().Assess(context.Background(), model.Input{Hostname: ""})
+	if err == nil {
+		t.Fatal("Assess(\"\") err = nil, want an error")
+	}
+	if !errors.Is(err, ErrInvalidHostname) || !errors.Is(err, model.ErrInvalidInput) {
+		t.Fatalf("err = %v, want it to satisfy both sentinels", err)
+	}
+	if got, want := err.Error(), "detect: invalid hostname: empty"; got != want {
+		t.Fatalf("err.Error() = %q, want %q", got, want)
+	}
+}

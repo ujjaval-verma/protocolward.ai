@@ -16,7 +16,6 @@ import (
 
 	"github.com/miekg/dns"
 
-	"protocolward.ai/ward/internal/config"
 	"protocolward.ai/ward/internal/dataplane"
 	adapter "protocolward.ai/ward/internal/model"
 	"protocolward.ai/ward/internal/obs"
@@ -638,11 +637,11 @@ func (c *countingResolver) Query(ctx context.Context, m *dns.Msg) (*dns.Msg, err
 }
 func (c *countingResolver) Address() string { return c.inner.Address() }
 
-// defaultBlockResponse returns a BlockResponseConfig with mode=address and
+// defaultBlockResponse returns a dataplane.BlockResponse with mode=address and
 // sink addresses 0.0.0.0 / :: — the slice-B default behaviour.
-func defaultBlockResponse() config.BlockResponseConfig {
-	return config.BlockResponseConfig{
-		Mode: config.BlockResponseModeAddress,
+func defaultBlockResponse() dataplane.BlockResponse {
+	return dataplane.BlockResponse{
+		Mode: dataplane.BlockResponseAddress,
 		A:    netip.MustParseAddr("0.0.0.0"),
 		AAAA: netip.MustParseAddr("::"),
 	}
@@ -1147,8 +1146,8 @@ func TestHandleQuery_Block_AddressMode_Custom_A(t *testing.T) {
 		QueryTimeout:    1 * time.Second,
 		ShutdownTimeout: 2 * time.Second,
 		Engine:          engine,
-		BlockResponse: config.BlockResponseConfig{
-			Mode: config.BlockResponseModeAddress,
+		BlockResponse: dataplane.BlockResponse{
+			Mode: dataplane.BlockResponseAddress,
 			A:    netip.MustParseAddr("10.0.0.1"),
 			AAAA: netip.MustParseAddr("::"),
 		},
@@ -1208,8 +1207,8 @@ func assertNXDOMAINBlock(t *testing.T, qtype uint16, raMsg string) {
 		QueryTimeout:    1 * time.Second,
 		ShutdownTimeout: 2 * time.Second,
 		Engine:          engine,
-		BlockResponse: config.BlockResponseConfig{
-			Mode: config.BlockResponseModeNXDOMAIN,
+		BlockResponse: dataplane.BlockResponse{
+			Mode: dataplane.BlockResponseNXDOMAIN,
 		},
 	})
 
@@ -1354,8 +1353,8 @@ func TestHandleQuery_BlockedQclass_Preserved(t *testing.T) {
 		QueryTimeout:    1 * time.Second,
 		ShutdownTimeout: 2 * time.Second,
 		Engine:          engine,
-		BlockResponse: config.BlockResponseConfig{
-			Mode: config.BlockResponseModeAddress,
+		BlockResponse: dataplane.BlockResponse{
+			Mode: dataplane.BlockResponseAddress,
 			A:    netip.MustParseAddr("10.0.0.1"),
 			AAAA: netip.MustParseAddr("::"),
 		},
