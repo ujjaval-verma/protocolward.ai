@@ -75,10 +75,10 @@ var ErrInvalidInput = errors.New("model: invalid input")
 // (Benign/Telemetry/Malicious) and err is nil. A non-nil err signals
 // either an infrastructure failure (model process unavailable, timeout,
 // context cancellation, etc.) or an input the implementation refuses to
-// score. Implementations wrap ErrInvalidInput for the latter (detect.
-// ErrInvalidHostname is one example) so callers can tell them apart with
-// errors.Is; callers MUST NOT treat an input error as the model being
-// unavailable. Either way the returned Verdict is unspecified when err is
+// score. Implementations wrap ErrInvalidInput for the latter
+// (detect.ErrInvalidHostname is one example) so callers can tell them
+// apart with errors.Is; callers MUST NOT treat an input error as the model
+// being unavailable. Either way the returned Verdict is unspecified when err is
 // non-nil and the caller MUST NOT consume it. Wire-form parsing happens
 // upstream in pkg/schema; schema.ErrUnknownVerdict will not appear at
 // this boundary.
