@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1705,7 +1706,7 @@ func TestServeRun_DataplaneConfig(t *testing.T) {
 	if got.ShutdownTimeout != 50*time.Millisecond {
 		t.Errorf("ShutdownTimeout = %v, want 50ms", got.ShutdownTimeout)
 	}
-	if want := (config.BlockResponseConfig{Mode: config.BlockResponseModeNXDOMAIN}); got.BlockResponse != want {
+	if want := (dataplane.BlockResponse{Mode: dataplane.BlockResponseNXDOMAIN}); got.BlockResponse != want {
 		t.Errorf("BlockResponse = %+v, want %+v", got.BlockResponse, want)
 	}
 	if got.CounterSeed != 0 {
@@ -1728,5 +1729,42 @@ func TestServeRun_DataplaneConfig(t *testing.T) {
 	}
 	if got.Classifier != nil {
 		t.Errorf("Classifier = %v, want nil (no model configured)", got.Classifier)
+	}
+}
+
+// TestDataplaneBlockResponse pins the explicit config-to-dataplane mapping of
+// the block response: each config mode maps to its dataplane constant, the
+// addresses are copied, and an unset mode stays unset so dataplane.NewServer
+// reports it.
+func TestDataplaneBlockResponse(t *testing.T) {
+	a := netip.MustParseAddr("192.0.2.1")
+	aaaa := netip.MustParseAddr("2001:db8::1")
+	tests := []struct {
+		name string
+		in   config.BlockResponseConfig
+		want dataplane.BlockResponse
+	}{
+		{
+			name: "address",
+			in:   config.BlockResponseConfig{Mode: config.BlockResponseModeAddress, A: a, AAAA: aaaa},
+			want: dataplane.BlockResponse{Mode: dataplane.BlockResponseAddress, A: a, AAAA: aaaa},
+		},
+		{
+			name: "nxdomain",
+			in:   config.BlockResponseConfig{Mode: config.BlockResponseModeNXDOMAIN},
+			want: dataplane.BlockResponse{Mode: dataplane.BlockResponseNXDOMAIN},
+		},
+		{
+			name: "unset",
+			in:   config.BlockResponseConfig{},
+			want: dataplane.BlockResponse{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := dataplaneBlockResponse(tt.in); got != tt.want {
+				t.Errorf("dataplaneBlockResponse(%+v) = %+v, want %+v", tt.in, got, tt.want)
+			}
+		})
 	}
 }

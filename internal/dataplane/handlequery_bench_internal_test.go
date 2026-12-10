@@ -15,7 +15,6 @@ import (
 
 	"github.com/miekg/dns"
 
-	"protocolward.ai/ward/internal/config"
 	"protocolward.ai/ward/internal/decoy"
 	"protocolward.ai/ward/internal/hostlist"
 	"protocolward.ai/ward/internal/policy"
@@ -90,8 +89,8 @@ func BenchmarkHandleQuery(b *testing.B) {
 		Engine:          policy.NewEngine(allow, block),
 		Decoys:          decoys,
 		Decisions:       web.NewStore(),
-		BlockResponse: config.BlockResponseConfig{
-			Mode: config.BlockResponseModeAddress,
+		BlockResponse: BlockResponse{
+			Mode: BlockResponseAddress,
 			A:    netip.MustParseAddr("0.0.0.0"),
 			AAAA: netip.MustParseAddr("::"),
 		},
@@ -181,8 +180,8 @@ func BenchmarkHandleQuery(b *testing.B) {
 			Decisions:       web.NewStore(),
 			Classifier:      detect.New(),
 			Flags:           flags,
-			BlockResponse: config.BlockResponseConfig{
-				Mode: config.BlockResponseModeAddress,
+			BlockResponse: BlockResponse{
+				Mode: BlockResponseAddress,
 				A:    netip.MustParseAddr("0.0.0.0"),
 				AAAA: netip.MustParseAddr("::"),
 			},
